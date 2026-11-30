@@ -24,6 +24,15 @@
   ],
   "articles": [
     {
+      "articleId": "wx-7a94aab6-2247484704-1",
+      "title": "11.30再给你一颗后悔药！",
+      "publishedAt": "2026-11-30T08:17:55+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzY5MDM0NDQ1OQ%3D%3D&mid=2247484704&idx=1&sn=d7324c040b8ba038ebe9d156f0997e28",
+      "markdownPath": "src/content/articles/2026-11-30-wx-7a94aab6-2247484704-1.md",
+      "cover": "/article-assets/wx-7a94aab6-2247484704-1/cover.jpg",
+      "assetCount": 2
+    },
+    {
       "articleId": "wx-7a94aab6-2247484696-1",
       "title": "11.27今日宜上涨",
       "publishedAt": "2026-11-27T08:14:11+08:00",
@@ -1203,5 +1212,5 @@
       "assetCount": 5
     }
   ],
-  "updatedAt": "2026-11-27T13:14:19.151032+08:00"
+  "updatedAt": "2026-11-30T12:25:48.888674+08:00"
 }
