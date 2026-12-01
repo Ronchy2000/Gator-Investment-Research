@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492501-1",
+      "title": "股市：休息一下，再冲锋（2026.12.1）",
+      "publishedAt": "2026-12-01T16:20:10+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492501&idx=1&sn=42c5343816c843f517020ca10a96713f",
+      "markdownPath": "src/content/articles/2026-12-01-wx-dc354e7c-2247492501-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492501-1/cover.jpg",
+      "assetCount": 8
+    },
+    {
       "articleId": "wx-dc354e7c-2247492490-1",
       "title": "股市：先锋站上生命线（2026.11.30）",
       "publishedAt": "2026-11-30T16:14:40+08:00",
@@ -5917,5 +5926,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-11-30T21:40:35.335536+08:00"
+  "updatedAt": "2026-12-01T20:00:20.445573+08:00"
 }
