@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492517-1",
+      "title": "股市：向吴起镇会师（2026.12.2）",
+      "publishedAt": "2026-12-02T16:11:44+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492517&idx=1&sn=82513e226fedd1462253fc89e926b40b",
+      "markdownPath": "src/content/articles/2026-12-02-wx-dc354e7c-2247492517-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492517-1/cover.jpg",
+      "assetCount": 13
+    },
+    {
       "articleId": "wx-dc354e7c-2247492501-1",
       "title": "股市：休息一下，再冲锋（2026.12.1）",
       "publishedAt": "2026-12-01T16:20:10+08:00",
@@ -5926,5 +5935,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-01T20:00:20.445573+08:00"
+  "updatedAt": "2026-12-03T02:23:47.840402+08:00"
 }

@@ -24,6 +24,15 @@
   ],
   "articles": [
     {
+      "articleId": "wx-7a94aab6-2247484722-1",
+      "title": "12.2目标还未达成！",
+      "publishedAt": "2026-12-02T08:22:00+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzY5MDM0NDQ1OQ%3D%3D&mid=2247484722&idx=1&sn=0f86871bf7b5c3df9ae9591bb01ee310",
+      "markdownPath": "src/content/articles/2026-12-02-wx-7a94aab6-2247484722-1.md",
+      "cover": "/article-assets/wx-7a94aab6-2247484722-1/cover.jpg",
+      "assetCount": 5
+    },
+    {
       "articleId": "wx-7a94aab6-2247484713-1",
       "title": "12.01怕输就会一直输！",
       "publishedAt": "2026-12-01T08:18:33+08:00",
@@ -1221,5 +1230,5 @@
       "assetCount": 5
     }
   ],
-  "updatedAt": "2026-12-01T20:00:08.096711+08:00"
+  "updatedAt": "2026-12-03T02:23:30.459495+08:00"
 }
