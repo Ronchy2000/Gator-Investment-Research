@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492540-1",
+      "title": "股市：敌人亮剑，怂则死（2026.12.4）",
+      "publishedAt": "2026-12-04T16:04:17+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492540&idx=1&sn=9fb1e116364fe44c4488649594463911",
+      "markdownPath": "src/content/articles/2026-12-04-wx-dc354e7c-2247492540-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492540-1/cover.jpg",
+      "assetCount": 9
+    },
+    {
       "articleId": "wx-dc354e7c-2247492528-1",
       "title": "股市：仗义半从屠狗辈（2026.12.3）",
       "publishedAt": "2026-12-03T15:43:11+08:00",
@@ -5944,5 +5953,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-04T06:13:40.327177+08:00"
+  "updatedAt": "2026-12-05T12:37:08.997711+08:00"
 }
