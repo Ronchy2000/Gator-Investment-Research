@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492588-1",
+      "title": "股市：水煮无骨鸡（2026.12.10）",
+      "publishedAt": "2026-12-10T16:19:30+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492588&idx=1&sn=c81014d21f96adf3a77f5f5f311a398c",
+      "markdownPath": "src/content/articles/2026-12-10-wx-dc354e7c-2247492588-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492588-1/cover.jpg",
+      "assetCount": 8
+    },
+    {
       "articleId": "wx-dc354e7c-2247492576-1",
       "title": "股市：子龙大战无骨鸡（2026.12.9）",
       "publishedAt": "2026-12-09T16:30:55+08:00",
@@ -5980,5 +5989,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-10T00:43:49.055278+08:00"
+  "updatedAt": "2026-12-10T19:24:59.363831+08:00"
 }
