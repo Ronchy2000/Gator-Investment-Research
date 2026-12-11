@@ -24,6 +24,15 @@
   ],
   "articles": [
     {
+      "articleId": "wx-7a94aab6-2247484794-1",
+      "title": "12.11考验日到了！",
+      "publishedAt": "2026-12-11T08:18:00+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzY5MDM0NDQ1OQ%3D%3D&mid=2247484794&idx=1&sn=bd44a28d5134ada8f1f1d02c1313f395",
+      "markdownPath": "src/content/articles/2026-12-11-wx-7a94aab6-2247484794-1.md",
+      "cover": "/article-assets/wx-7a94aab6-2247484794-1/cover.jpg",
+      "assetCount": 9
+    },
+    {
       "articleId": "wx-7a94aab6-2247484780-1",
       "title": "12.10大事已了！",
       "publishedAt": "2026-12-10T08:20:00+08:00",
@@ -1284,5 +1293,5 @@
       "assetCount": 5
     }
   ],
-  "updatedAt": "2026-12-10T19:24:50.110110+08:00"
+  "updatedAt": "2026-12-11T20:12:45.376607+08:00"
 }
