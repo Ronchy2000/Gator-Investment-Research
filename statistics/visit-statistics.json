@@ -7,10 +7,10 @@
   "siteUv": 22111,
   "sitePv": 51594,
   "lastCheck": {
-    "checkedAt": "2026-12-10T05:56:38.583Z",
+    "checkedAt": "2026-12-11T07:48:20.841Z",
     "status": "failure",
     "attempts": 3,
     "error": "统计接口返回 HTTP 522",
-    "runUrl": "https://github.com/Ronchy2000/Gator-Investment-Research/actions/runs/48483300979"
+    "runUrl": "https://github.com/Ronchy2000/Gator-Investment-Research/actions/runs/48739263340"
   }
 }
