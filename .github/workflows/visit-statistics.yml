@@ -29,6 +29,7 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
 
       - name: Capture counters and record failures
         id: capture
@@ -36,17 +37,20 @@ jobs:
         run: npm run stats:snapshot
 
       - name: Upload backup and collection history
+        id: artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: visit-statistics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             statistics/visit-statistics.json
             statistics/visit-history/
           retention-days: 90
+          if-no-files-found: error
 
       - name: Commit backup and collection history
-        if: always() && steps.capture.outcome != 'skipped'
+        id: persist
+        if: always() && steps.capture.outputs.record_saved == 'true'
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
@@ -59,9 +63,15 @@ jobs:
           backup_date="$(TZ=Asia/Taipei date +%F)"
           git commit -m "data: back up visit statistics (${backup_date})"
           for attempt in 1 2 3; do
-            git pull --rebase origin master
-            if git push origin HEAD:master; then
-              exit 0
+            if git fetch origin master; then
+              if ! git rebase origin/master; then
+                git rebase --abort || true
+                echo "::error::统计记录与远程变更冲突，请从 artifact 恢复；不会强制推送。"
+                exit 1
+              fi
+              if git push origin HEAD:master; then
+                exit 0
+              fi
             fi
             if [[ "$attempt" -lt 3 ]]; then
               sleep 5
@@ -70,8 +80,38 @@ jobs:
           echo "::error::统计记录推送失败，本次数据仍可在工作流 artifact 中下载。"
           exit 1
 
-      - name: Mark collection failure after preserving records
-        if: always() && steps.capture.outcome == 'failure'
+      - name: Report collection and persistence status
+        if: always()
+        env:
+          CAPTURE_OUTCOME: ${{ steps.capture.outcome }}
+          CAPTURE_STATUS: ${{ steps.capture.outputs.capture_status }}
+          RECORD_SAVED: ${{ steps.capture.outputs.record_saved }}
+          PERSIST_OUTCOME: ${{ steps.persist.outcome }}
+          ARTIFACT_OUTCOME: ${{ steps.artifact.outcome }}
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+        shell: bash
         run: |
-          echo "::error::访问统计采集失败；已尝试保存故障记录和原有备份，请查看步骤摘要与 artifact。"
-          exit 1
+          {
+            echo "## 采集与保存结果"
+            echo
+            echo "- 远端计数采集：${CAPTURE_STATUS:-未完成}（步骤结果：${CAPTURE_OUTCOME}）"
+            echo "- 本地采集记录已写入：${RECORD_SAVED:-false}"
+            echo "- Git 仓库保存：${PERSIST_OUTCOME}"
+            echo "- 独立 artifact 备份：${ARTIFACT_OUTCOME}"
+            if [[ -n "$ARTIFACT_URL" ]]; then
+              echo "- [下载本次备份](${ARTIFACT_URL})"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$RECORD_SAVED" != "true" ]]; then
+            echo "::error title=采集器未生成记录::请检查采集器运行错误；artifact 可能只包含运行前的备份。"
+            exit 1
+          fi
+          if [[ "$PERSIST_OUTCOME" != "success" || "$ARTIFACT_OUTCOME" != "success" ]]; then
+            echo "::error title=统计记录保存异常::请按摘要分别检查 Git 推送和 artifact 上传结果。"
+            exit 1
+          fi
+          if [[ "$CAPTURE_OUTCOME" != "success" || "$CAPTURE_STATUS" != "success" ]]; then
+            echo "::error title=远端统计采集失败::原有有效计数及本次故障记录已提交并上传 artifact；请检查统计服务状态。"
+            exit 1
+          fi

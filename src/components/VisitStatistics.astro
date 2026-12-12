@@ -1,10 +1,10 @@
 ---
 import savedStatistics from "../../statistics/visit-statistics.json";
-import { isVisitSnapshot, snapshotDate } from "../lib/visit-statistics";
+import { isVisitSnapshot, snapshotLabel } from "../lib/visit-statistics";
 
 const backup = isVisitSnapshot(savedStatistics) ? savedStatistics : null;
 const backupLabel = backup
-  ? `显示 ${snapshotDate(backup)} 保存记录${backup.source === "manual" ? "（手动记录）" : ""}`
+  ? snapshotLabel(backup)
   : "访问统计暂不可用";
 ---
 
@@ -29,7 +29,7 @@ const backupLabel = backup
     countsAtLeast,
     isVisitSnapshot,
     readBusuanziCounts,
-    snapshotDate,
+    snapshotLabel,
     snapshotTime,
     type VisitCounts,
     type VisitSnapshot,
@@ -56,7 +56,7 @@ const backupLabel = backup
         visitors.textContent = String(backup.siteUv);
         views.textContent = String(backup.sitePv);
         values.hidden = false;
-        status.textContent = `${fallbackReason} · 显示 ${snapshotDate(backup)} 保存记录${backup.source === "manual" ? "（手动记录）" : ""}`;
+        status.textContent = `${fallbackReason} · ${snapshotLabel(backup)}`;
         status.title = `保存时间：${backup.updatedAt}`;
       } else {
         values.hidden = true;

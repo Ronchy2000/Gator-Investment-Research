@@ -1,5 +1,6 @@
 export const VISIT_PROVIDER = "busuanzi.cc";
 export const VISIT_SITE_URL = "https://gator.ronchy2000.top/";
+export const VISIT_SNAPSHOT_STALE_HOURS = 48;
 
 export interface VisitCounts {
   siteUv: number;
@@ -39,6 +40,19 @@ export function snapshotTime(snapshot: VisitSnapshot): number {
     ? `${snapshot.updatedAt}T00:00:00+08:00`
     : snapshot.updatedAt;
   return Date.parse(timestamp);
+}
+
+export function snapshotAgeHours(snapshot: VisitSnapshot, now = Date.now()): number {
+  return Math.max(0, Math.floor((now - snapshotTime(snapshot)) / 3_600_000));
+}
+
+export function snapshotLabel(snapshot: VisitSnapshot, now = Date.now()): string {
+  const ageHours = snapshotAgeHours(snapshot, now);
+  const source = snapshot.source === "manual" ? "（手动记录）" : "";
+  const stale = ageHours >= VISIT_SNAPSHOT_STALE_HOURS
+    ? `，已 ${Math.floor(ageHours / 24)} 天未更新`
+    : "";
+  return `显示 ${snapshotDate(snapshot)} 保存记录${source}${stale}`;
 }
 
 export function isVisitSnapshot(value: unknown): value is VisitSnapshot {
