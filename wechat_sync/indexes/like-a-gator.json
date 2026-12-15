@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492622-1",
+      "title": "股市：半瓶水，是喜是忧？（2026.12.15）",
+      "publishedAt": "2026-12-15T16:29:54+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492622&idx=1&sn=ea2be896dfc89f1357dbedb9c279d22d",
+      "markdownPath": "src/content/articles/2026-12-15-wx-dc354e7c-2247492622-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492622-1/cover.jpg",
+      "assetCount": 7
+    },
+    {
       "articleId": "wx-dc354e7c-2247492612-1",
       "title": "股市：集中-轮动-再集中（2026.12.14）",
       "publishedAt": "2026-12-14T16:34:24+08:00",
@@ -6007,5 +6016,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-14T18:55:31.302102+08:00"
+  "updatedAt": "2026-12-16T00:56:56.102155+08:00"
 }
