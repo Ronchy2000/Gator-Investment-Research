@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492637-1",
+      "title": "股市：炉子还有火星（2026.12.16）",
+      "publishedAt": "2026-12-16T16:08:23+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492637&idx=1&sn=99a8d9ff1197420692e241330b441505",
+      "markdownPath": "src/content/articles/2026-12-16-wx-dc354e7c-2247492637-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492637-1/cover.jpg",
+      "assetCount": 12
+    },
+    {
       "articleId": "wx-dc354e7c-2247492622-1",
       "title": "股市：半瓶水，是喜是忧？（2026.12.15）",
       "publishedAt": "2026-12-15T16:29:54+08:00",
@@ -6016,5 +6025,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-16T00:56:56.102155+08:00"
+  "updatedAt": "2026-12-16T18:16:34.805834+08:00"
 }
