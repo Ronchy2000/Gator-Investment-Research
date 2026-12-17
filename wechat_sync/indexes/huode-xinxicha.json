@@ -24,6 +24,15 @@
   ],
   "articles": [
     {
+      "articleId": "wx-7a94aab6-2247484822-1",
+      "title": "12.17变盘在即了",
+      "publishedAt": "2026-12-17T08:34:22+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzY5MDM0NDQ1OQ%3D%3D&mid=2247484822&idx=1&sn=2270f377a5734826cd0ed952d7a18b02",
+      "markdownPath": "src/content/articles/2026-12-17-wx-7a94aab6-2247484822-1.md",
+      "cover": "/article-assets/wx-7a94aab6-2247484822-1/cover.jpg",
+      "assetCount": 2
+    },
+    {
       "articleId": "wx-7a94aab6-2247484815-1",
       "title": "12.16随时火箭发射！",
       "publishedAt": "2026-12-16T08:20:00+08:00",
@@ -1320,5 +1329,5 @@
       "assetCount": 5
     }
   ],
-  "updatedAt": "2026-12-16T18:16:16.884688+08:00"
+  "updatedAt": "2026-12-17T17:50:23.836453+08:00"
 }
