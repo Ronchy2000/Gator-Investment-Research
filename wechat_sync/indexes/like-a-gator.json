@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492660-1",
+      "title": "股市：怎么出现新循环？（2026.12.18）",
+      "publishedAt": "2026-12-18T16:41:30+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492660&idx=1&sn=2c3fc8d6129ca911fca06892bd16f9ff",
+      "markdownPath": "src/content/articles/2026-12-18-wx-dc354e7c-2247492660-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492660-1/cover.jpg",
+      "assetCount": 8
+    },
+    {
       "articleId": "wx-dc354e7c-2247492649-1",
       "title": "股市：大波动预告（2026.12.17）",
       "publishedAt": "2026-12-17T16:11:15+08:00",
@@ -6034,5 +6043,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-17T17:54:16.830222+08:00"
+  "updatedAt": "2026-12-19T10:30:13.418874+08:00"
 }
