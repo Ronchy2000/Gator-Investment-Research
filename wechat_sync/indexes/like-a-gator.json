@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492683-1",
+      "title": "股市：搞事情，不用怕（2026.12.22）",
+      "publishedAt": "2026-12-22T16:26:20+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492683&idx=1&sn=b22033a8adaef4c377e489e042dce83a",
+      "markdownPath": "src/content/articles/2026-12-22-wx-dc354e7c-2247492683-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492683-1/cover.jpg",
+      "assetCount": 5
+    },
+    {
       "articleId": "wx-dc354e7c-2247492675-1",
       "title": "股市：机会总伴随模糊（2026.12.21）",
       "publishedAt": "2026-12-21T16:51:37+08:00",
@@ -6052,5 +6061,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-22T12:04:26.096009+08:00"
+  "updatedAt": "2026-12-22T18:16:24.459797+08:00"
 }
