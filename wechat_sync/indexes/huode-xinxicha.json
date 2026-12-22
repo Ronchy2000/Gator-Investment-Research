@@ -24,6 +24,15 @@
   ],
   "articles": [
     {
+      "articleId": "wx-7a94aab6-2247484847-1",
+      "title": "12.22 又一只靴子落地了！",
+      "publishedAt": "2026-12-22T08:28:00+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzY5MDM0NDQ1OQ%3D%3D&mid=2247484847&idx=1&sn=07b40e7be6a45539b5c6a7e0a8d024ce",
+      "markdownPath": "src/content/articles/2026-12-22-wx-7a94aab6-2247484847-1.md",
+      "cover": "/article-assets/wx-7a94aab6-2247484847-1/cover.jpg",
+      "assetCount": 1
+    },
+    {
       "articleId": "wx-7a94aab6-2247484842-1",
       "title": "12.21独立日要来了！",
       "publishedAt": "2026-12-21T08:28:00+08:00",
@@ -1347,5 +1356,5 @@
       "assetCount": 5
     }
   ],
-  "updatedAt": "2026-12-21T10:27:32.045257+08:00"
+  "updatedAt": "2026-12-22T12:04:16.075978+08:00"
 }
