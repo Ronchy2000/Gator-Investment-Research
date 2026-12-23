@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492693-1",
+      "title": "股市：疯狂试探底线（2026.12.23）",
+      "publishedAt": "2026-12-23T16:41:34+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492693&idx=1&sn=dbab9edf1597cabca1c1777c6cf9e5e5",
+      "markdownPath": "src/content/articles/2026-12-23-wx-dc354e7c-2247492693-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492693-1/cover.jpg",
+      "assetCount": 7
+    },
+    {
       "articleId": "wx-dc354e7c-2247492683-1",
       "title": "股市：搞事情，不用怕（2026.12.22）",
       "publishedAt": "2026-12-22T16:26:20+08:00",
@@ -6061,5 +6070,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-22T18:16:24.459797+08:00"
+  "updatedAt": "2026-12-23T17:59:48.150619+08:00"
 }
