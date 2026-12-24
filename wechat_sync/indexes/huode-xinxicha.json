@@ -1374,5 +1374,9 @@
       "assetCount": 5
     }
   ],
-  "updatedAt": "2026-12-24T11:35:14.963076+08:00"
+  "verifiedAccountIds": {
+    "biz": "MzY5MDM0NDQ1OQ==",
+    "wechat-data": "gh_ec31fe27b630"
+  },
+  "updatedAt": "2026-12-25T01:22:20.746095+08:00"
 }
