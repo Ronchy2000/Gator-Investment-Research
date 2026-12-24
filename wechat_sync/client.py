@@ -45,6 +45,10 @@ class RapidAPIKeyError(RapidAPIError):
     """One API key cannot use one specific RapidAPI product."""
 
 
+class HistoryQuotaError(RapidAPIKeyError):
+    """V2 Pro quota is exhausted, but ordinary V4 requests remain available."""
+
+
 class RapidAPINetworkError(RapidAPIError):
     """A RapidAPI product failed before returning usable data."""
 
@@ -73,6 +77,8 @@ class AccountReference:
     biz: str = ""
     wechat_data_wxid: str = ""
     wechat_id: str = ""
+    identity_article_url: str = ""
+    known_urls: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -174,15 +180,14 @@ DESCRIPTION_FIELDS = ("description", "desc", "digest", "summary")
 ACCOUNT_ID_FIELDS = (
     "wxid",
     "wechat_id",
-    "original_id",
-    "originalid",
-    "gh_id",
-    "ghid",
-    "username",
-    "user_name",
+    "weixin_id",
     "alias",
+    "original_id",
+    "gh_id",
+    "username",
     "account_id",
 )
+WECHAT_ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,63}")
 
 
 def _deduplicate_keys(values: Sequence[Any]) -> tuple[str, ...]:
@@ -370,7 +375,7 @@ def _stable_article_id(url: str, item: dict[str, Any]) -> str:
 
 
 def _canonical_article_url(value: Any) -> str:
-    url = _https_url(value)
+    url = html_module.unescape(_https_url(value))
     parsed = urlsplit(url)
     if parsed.netloc.lower() != "mp.weixin.qq.com":
         return url
@@ -561,7 +566,7 @@ def _extract_generic_history_page(
     return HistoryPage(rows=rows, next_offset=next_page, is_end=is_end)
 
 
-def _extract_detail(payload: Any) -> dict[str, Any]:
+def _detail_data(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise RapidAPIError("文章详情响应不是 JSON 对象")
     data = payload.get("data")
@@ -569,7 +574,10 @@ def _extract_detail(payload: Any) -> dict[str, Any]:
         data = data["data"]
     if not isinstance(data, dict):
         raise RapidAPIError("文章详情缺少 data 对象")
+    return data
 
+
+def _extract_detail(data: dict[str, Any]) -> dict[str, Any]:
     detail = {
         "title": _text(data.get("title")),
         "sourceName": _text(data.get("nickname")),
@@ -651,26 +659,73 @@ def _extract_generic_detail(
 
 
 def _extract_original_id(payload: Any) -> str:
-    candidates = [
-        _text(_direct_value(item, ACCOUNT_ID_FIELDS))
+    candidates = {
+        value
         for item in _recursive_dicts(payload)
-    ]
-    return next((value for value in candidates if value.startswith("gh_")), "")
+        for value in _account_identifiers(item)
+        if value.startswith("gh_")
+    }
+    return candidates.pop() if len(candidates) == 1 else ""
 
 
-def _extract_account_id(payload: Any, account_name: str) -> str:
-    normalized_name = account_name.strip().casefold()
-    fallback: list[str] = []
+def _account_identifiers(item: dict[str, Any]) -> Iterable[str]:
+    for field in ACCOUNT_ID_FIELDS:
+        value = _text(_direct_value(item, (field,)))
+        if WECHAT_ID_RE.fullmatch(value):
+            yield value
+
+
+def _normalized_name(value: Any) -> str:
+    plain = re.sub(r"<[^>]*>", "", html_module.unescape(_text(value)))
+    return "".join(plain.split()).casefold()
+
+
+def _extract_account_id(payload: Any, reference: AccountReference) -> str:
+    by_biz: set[str] = set()
+    by_name: set[str] = set()
+    name = _normalized_name(reference.name)
     for item in _recursive_dicts(payload):
-        identifier = _text(_direct_value(item, ACCOUNT_ID_FIELDS))
+        identifier = next(_account_identifiers(item), "")
         if not identifier:
             continue
-        fallback.append(identifier)
-        candidate_name = _text(_direct_value(item, SOURCE_NAME_FIELDS + TITLE_FIELDS))
-        if candidate_name.casefold() == normalized_name:
-            return identifier
-    unique = list(dict.fromkeys(fallback))
-    return unique[0] if len(unique) == 1 else ""
+        biz = _text(_direct_value(item, ("biz",)))
+        if reference.biz and biz:
+            if biz == reference.biz:
+                by_biz.add(identifier)
+            continue
+        if name and any(
+            _normalized_name(_direct_value(item, (field,))) == name
+            for field in SOURCE_NAME_FIELDS + TITLE_FIELDS + ("wechat_name",)
+        ):
+            by_name.add(identifier)
+    matches = by_biz or by_name
+    return matches.pop() if len(matches) == 1 else ""
+
+
+def _check_history_page(
+    page: HistoryPage, reference: AccountReference, cursor: str
+) -> bool:
+    """Reject conflicting accounts and report whether the page proves ownership."""
+    if not cursor and not page.rows:
+        raise RapidAPIError("最新文章列表为空")
+    verified = False
+    for row in page.rows:
+        url = row["url"]
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc.lower() != "mp.weixin.qq.com"
+            or not (parsed.path == "/s" or parsed.path.startswith("/s/"))
+        ):
+            raise RapidAPIError("文章列表含非微信原文链接")
+        identities = parse_qs(parsed.query).get("__biz", [])
+        if reference.biz and identities:
+            if set(identities) != {reference.biz}:
+                raise RapidAPIError("文章链接的 __biz 与目标公众号不一致")
+            verified = True
+        if url.rstrip("/") in reference.known_urls:
+            verified = True
+    return verified
 
 
 def _encode_cursor(provider_name: str, cursor: str) -> str:
@@ -723,7 +778,24 @@ class RapidAPIClient:
             "detail": (ordinal + 1) % len(self._providers),
         }
         self._blocked_keys = {provider.name: set() for provider in self._providers}
-        self._account_ids: dict[tuple[str, str], str] = {}
+        self._exhausted_v2: set[int] = set()
+        self._verified_ids: dict[str, dict[str, str]] = {}
+        self._active_ids: dict[tuple[str, str], str] = {}
+        self.diagnostics: set[str] = set()
+
+    def restore_ids(self, biz: str, saved: Any) -> None:
+        if not biz or not isinstance(saved, dict) or saved.get("biz") != biz:
+            return
+        for provider in ("wechat-data", "sian"):
+            value = _text(saved.get(provider))
+            if WECHAT_ID_RE.fullmatch(value) and (
+                provider == "sian" or value.startswith("gh_")
+            ):
+                self._verified_ids.setdefault(biz, {})[provider] = value
+
+    def verified_ids(self, biz: str) -> dict[str, str]:
+        ids = self._verified_ids.get(biz)
+        return {"biz": biz, **ids} if ids else {}
 
     @property
     def key_count(self) -> int:
@@ -820,6 +892,16 @@ class RapidAPIClient:
                 f"{self.key_count}）：{', '.join(quota_headers)}"
             )
 
+        if path == HISTORY_PATH and response.status_code == 429:
+            try:
+                pro = int(response.headers.get("x-ratelimit-pro-remaining", ""))
+                regular = int(response.headers.get("x-ratelimit-requests-remaining", ""))
+            except ValueError:
+                pass
+            else:
+                if pro <= 0 < regular:
+                    raise HistoryQuotaError("HTTP 429，V2 Pro 额度耗尽")
+
         response_text = (response.text or "").strip()
         if response.status_code in {401, 403, 429}:
             raise RapidAPIKeyError(
@@ -848,8 +930,12 @@ class RapidAPIClient:
         self,
         provider: _Provider,
         request: Callable[[int], ResponseValue],
+        *,
+        history_v2: bool = False,
     ) -> ResponseValue:
         key_order = self._key_order(provider)
+        if history_v2:
+            key_order = [key for key in key_order if key not in self._exhausted_v2]
         if not key_order:
             raise RapidAPIProviderUnavailable(
                 f"{provider.label} 没有剩余的已订阅 Key"
@@ -859,6 +945,12 @@ class RapidAPIClient:
         for key_index in key_order:
             try:
                 result = request(key_index)
+            except HistoryQuotaError as error:
+                last_error = error
+                self._exhausted_v2.add(key_index)
+                self.diagnostics.add("V2 Pro 额度耗尽，保留 V4 普通请求")
+                print(f"RapidAPI Key {key_index + 1} 仅跳过 V2（{error}）")
+                continue
             except RapidAPIKeyError as error:
                 last_error = error
                 self._blocked_keys[provider.name].add(key_index)
@@ -894,6 +986,13 @@ class RapidAPIClient:
                 result = request(provider)
             except RapidAPIError as error:
                 errors.append(f"{provider.label}: {error}")
+                if capability == "history":
+                    reason = (
+                        "没有可用订阅或额度"
+                        if isinstance(error, RapidAPIProviderUnavailable)
+                        else "列表不可用"
+                    )
+                    self.diagnostics.add(f"{provider.label} {reason}")
                 if isinstance(error, RapidAPIArticleUnavailable):
                     unavailable_error = error
                 if provider_name is None:
@@ -919,72 +1018,100 @@ class RapidAPIClient:
             raise RapidAPIArticleUnavailable(
                 str(unavailable_error)
             ) from unavailable_error
-        scope = "三套列表产品" if capability == "history" else "两套可信详情产品"
-        raise RapidAPIError(f"RapidAPI {scope}均未返回可用数据：{detail}")
+        scope = "列表" if capability == "history" else "正文"
+        raise RapidAPIError(f"RapidAPI {scope}请求失败：{detail}")
 
-    def _resolve_wechat_data_id(
-        self,
-        provider: _Provider,
-        key_index: int,
-        reference: AccountReference,
-    ) -> str:
-        if reference.wechat_data_wxid:
-            return reference.wechat_data_wxid
-        cache_key = (provider.name, reference.biz)
-        if reference.biz and cache_key in self._account_ids:
-            return self._account_ids[cache_key]
-        if not reference.biz:
-            raise RapidAPIProviderUnavailable(
-                f"{provider.label} 列表接口缺少公众号 biz"
-            )
-        payload = self._request_json(
-            provider,
-            key_index,
-            "POST",
-            WECHAT_DATA_INFO_PATH,
-            {"biz": reference.biz},
-            body_mode="json",
-        )
-        identifier = _extract_original_id(payload)
-        if not identifier:
-            raise RapidAPIError(f"{provider.label} 未返回 gh_* 原始 ID")
-        self._account_ids[cache_key] = identifier
-        return identifier
+    def _remember_original(self, biz: str, identifier: str) -> None:
+        if biz and identifier.startswith("gh_") and WECHAT_ID_RE.fullmatch(identifier):
+            self._verified_ids.setdefault(biz, {})["wechat-data"] = identifier
 
-    def _resolve_sian_id(
-        self,
-        provider: _Provider,
-        key_index: int,
-        reference: AccountReference,
-    ) -> str:
-        if reference.wechat_id:
-            return reference.wechat_id
-        cache_key = (provider.name, reference.name)
-        if reference.name and cache_key in self._account_ids:
-            return self._account_ids[cache_key]
-        if not reference.name:
-            raise RapidAPIProviderUnavailable(
-                f"{provider.label} 列表接口缺少公众号名称或微信号"
-            )
-        payload = self._request_json(
+    def _v4_data(self, provider: _Provider, url: str, biz: str) -> dict[str, Any]:
+        payload = self._with_key_failover(
             provider,
-            key_index,
-            "GET",
-            SIAN_ACCOUNT_SEARCH_PATH,
-            {
-                "keyword": reference.name,
-                "searchType": "accounts",
-                "sortType": "_0",
-                "page": 1,
-            },
+            lambda key: self._request_json(
+                provider, key, "GET", DETAIL_PATH, {"articleUrl": url}
+            ),
         )
-        identifier = _extract_account_id(payload, reference.name)
-        if not identifier:
-            raise RapidAPIError(
-                f"{provider.label} 未能为“{reference.name}”唯一匹配微信号"
-            )
-        self._account_ids[cache_key] = identifier
-        return identifier
+        data = _detail_data(payload)
+        if biz and _text(data.get("biz")):
+            if _text(data.get("biz")) != biz:
+                raise RapidAPIError("V4 文章资料与目标公众号 biz 不一致")
+            self._remember_original(biz, _text(data.get("gh_id")))
+        return data
+
+    def _account_candidates(
+        self, provider: _Provider, reference: AccountReference
+    ) -> Iterable[str]:
+        """Resolve lazily so a usable known ID costs only the list request."""
+        saved = self._verified_ids.get(reference.biz, {})
+        original = saved.get("wechat-data", "")
+        if provider.name == "wechat-data":
+            yield reference.wechat_data_wxid
+            yield original
+            if reference.biz:
+                payload = self._with_key_failover(
+                    provider,
+                    lambda key: self._request_json(
+                        provider, key, "POST", WECHAT_DATA_INFO_PATH,
+                        {"biz": reference.biz}, body_mode="json",
+                    ),
+                )
+                yield _extract_original_id(payload)
+            return
+
+        yield reference.wechat_id
+        yield saved.get("sian", "")
+        yield reference.wechat_data_wxid
+        yield original
+        if reference.name:
+            try:
+                payload = self._with_key_failover(
+                    provider,
+                    lambda key: self._request_json(
+                        provider, key, "GET", SIAN_ACCOUNT_SEARCH_PATH,
+                        {
+                            "keyword": reference.name,
+                            "searchType": "accounts",
+                            "sortType": "_0",
+                            "page": 1,
+                        },
+                    ),
+                )
+            except RapidAPIProviderUnavailable:
+                raise
+            except RapidAPIError as error:
+                self.diagnostics.add("SIAN 账号搜索请求失败")
+                print(f"SIAN 账号搜索失败（{error}）")
+            else:
+                identifier = _extract_account_id(payload, reference)
+                if identifier:
+                    yield identifier
+                else:
+                    self.diagnostics.add("SIAN 搜索未能唯一匹配公众号")
+
+        if reference.biz and not (original or reference.wechat_data_wxid):
+            # V4 uses ordinary quota even when the V2 Pro bucket is empty.
+            v4 = next(item for item in self._providers if item.name == "justone")
+            url = reference.identity_article_url or reference.article_url
+            try:
+                self._v4_data(v4, url, reference.biz)
+            except RapidAPIError as error:
+                print(f"V4 文章未能解析公众号（{error}）")
+            identifier = self._verified_ids.get(reference.biz, {}).get("wechat-data", "")
+            if not identifier:
+                self.diagnostics.add("V4 未能从文章核实原始 ID")
+            yield identifier
+
+        # SIAN article metadata may supply an alias when gh_* is unsupported.
+        # Its HTML is never used for archival.
+        payload = self._with_key_failover(
+            provider,
+            lambda key: self._request_json(
+                provider, key, "GET", SIAN_DETAIL_PATH,
+                {"articleUrl": reference.identity_article_url or reference.article_url},
+            ),
+        )
+        yield _extract_account_id(payload, reference)
 
     def _fetch_history_from_provider(
         self,
@@ -993,49 +1120,76 @@ class RapidAPIClient:
         cursor: str,
     ) -> HistoryPage:
         if provider.name == "justone":
-            return self._with_key_failover(
+            payload = self._with_key_failover(
                 provider,
-                lambda key_index: _extract_history_page(
-                    self._request_json(
-                        provider,
-                        key_index,
-                        "POST",
-                        HISTORY_PATH,
-                        {"url": reference.article_url, "offset": cursor},
-                        body_mode="form",
-                    )
+                lambda key: self._request_json(
+                    provider, key, "POST", HISTORY_PATH,
+                    {"url": reference.article_url, "offset": cursor},
+                    body_mode="form",
+                ),
+                history_v2=True,
+            )
+            page = _extract_history_page(payload)
+            info = payload["data"].get("AccountInfo")
+            if _check_history_page(page, reference, cursor) and isinstance(info, dict):
+                self._remember_original(reference.biz, _text(info.get("UserName")))
+            return page
+
+        cache_key = (provider.name, reference.biz or reference.name)
+        candidates: Iterable[str]
+        if cursor:
+            # Never change identity or product halfway through a pagination chain.
+            candidates = (self._active_ids.get(cache_key, ""),)
+        else:
+            candidates = self._account_candidates(provider, reference)
+        attempted: set[str] = set()
+        for identifier in candidates:
+            if not identifier or identifier in attempted:
+                continue
+            attempted.add(identifier)
+            try:
+                page = self._fetch_posts(provider, identifier, cursor)
+                verified = _check_history_page(page, reference, cursor)
+                if not cursor and reference.biz and not verified:
+                    raise RapidAPIError("列表缺少可核对的 __biz 或已归档原文链接")
+            except (RapidAPIProviderUnavailable, RapidAPINetworkError):
+                raise
+            except RapidAPIError as error:
+                if cursor:
+                    raise
+                self.diagnostics.add(f"{provider.label} 账号列表异常，已尝试重新识别")
+                print(f"{provider.label} 账号列表无效（{error}），尝试重新识别")
+                continue
+            self._active_ids[cache_key] = identifier
+            if reference.biz and verified:
+                if provider.name == "sian":
+                    self._verified_ids.setdefault(reference.biz, {})["sian"] = identifier
+                self._remember_original(reference.biz, identifier)
+            return page
+
+        self.diagnostics.add(f"{provider.label} 无法确认公众号标识或列表归属")
+        raise RapidAPIError(f"未能为“{reference.name}”取得可核对的文章列表")
+
+    def _fetch_posts(
+        self, provider: _Provider, identifier: str, cursor: str
+    ) -> HistoryPage:
+        if provider.name == "wechat-data":
+            payload = self._with_key_failover(
+                provider,
+                lambda key: self._request_json(
+                    provider, key, "POST", WECHAT_DATA_HISTORY_PATH,
+                    {"wxid": identifier, "cursor": cursor}, body_mode="json",
                 ),
             )
-        if provider.name == "wechat-data":
-            def fetch_wechat_data(key_index: int) -> HistoryPage:
-                identifier = self._resolve_wechat_data_id(
-                    provider, key_index, reference
-                )
-                payload = self._request_json(
-                    provider,
-                    key_index,
-                    "POST",
-                    WECHAT_DATA_HISTORY_PATH,
-                    {"wxid": identifier, "cursor": cursor},
-                    body_mode="json",
-                )
-                return _extract_generic_history_page(payload, provider, cursor)
-
-            return self._with_key_failover(provider, fetch_wechat_data)
-
-        def fetch_sian(key_index: int) -> HistoryPage:
-            identifier = self._resolve_sian_id(provider, key_index, reference)
-            page = int(cursor or "1")
-            payload = self._request_json(
+        else:
+            payload = self._with_key_failover(
                 provider,
-                key_index,
-                "GET",
-                SIAN_HISTORY_PATH,
-                {"wxid": identifier, "page": page},
+                lambda key: self._request_json(
+                    provider, key, "GET", SIAN_HISTORY_PATH,
+                    {"wxid": identifier, "page": int(cursor or "1")},
+                ),
             )
-            return _extract_generic_history_page(payload, provider, str(page))
-
-        return self._with_key_failover(provider, fetch_sian)
+        return _extract_generic_history_page(payload, provider, cursor)
 
     def fetch_history_page(
         self,
@@ -1072,20 +1226,10 @@ class RapidAPIClient:
         provider: _Provider,
         article_url: str,
         expected_source_name: str = "",
+        biz: str = "",
     ) -> dict[str, Any]:
         if provider.name == "justone":
-            return self._with_key_failover(
-                provider,
-                lambda key_index: _extract_detail(
-                    self._request_json(
-                        provider,
-                        key_index,
-                        "GET",
-                        DETAIL_PATH,
-                        {"articleUrl": article_url},
-                    )
-                ),
-            )
+            return _extract_detail(self._v4_data(provider, article_url, biz))
         if provider.name == "wechat-data":
             return self._with_key_failover(
                 provider,
@@ -1103,26 +1247,13 @@ class RapidAPIClient:
                     expected_source_name,
                 ),
             )
-        return self._with_key_failover(
-            provider,
-            lambda key_index: _extract_generic_detail(
-                self._request_json(
-                    provider,
-                    key_index,
-                    "GET",
-                    SIAN_DETAIL_PATH,
-                    {"articleUrl": article_url},
-                ),
-                article_url,
-                provider,
-                expected_source_name,
-            ),
-        )
+        raise RapidAPIProviderUnavailable(f"{provider.label} 不能用于正文归档")
 
     def fetch_article_detail(
         self,
         article_url: str,
         expected_source_name: str = "",
+        biz: str = "",
     ) -> dict[str, Any]:
         """Fetch archive-ready HTML from providers that preserve WeChat DOM order."""
         _, detail = self._with_provider_failover(
@@ -1131,6 +1262,7 @@ class RapidAPIClient:
                 provider,
                 article_url,
                 expected_source_name,
+                biz,
             ),
         )
         return detail

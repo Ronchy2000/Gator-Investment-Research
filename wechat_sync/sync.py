@@ -43,6 +43,7 @@ class AccountConfig:
     wechat_id: str
     earliest: date
     reported_count: Optional[int]
+    identity_article_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -53,13 +54,21 @@ class CollectionState:
     backfill_offset: str
 
 
-def _write_actions_outputs(succeeded: int, failed: int) -> None:
+def _write_actions_outputs(
+    succeeded: int, failed: int, failed_accounts: list[str], diagnostics: set[str]
+) -> None:
+    # Expose only validated slugs, counts and local messages to public issues.
+    for diagnostic in sorted(diagnostics):
+        print(f"::warning title=公众号同步降级::{diagnostic}")
     output_path = os.environ.get("GITHUB_OUTPUT", "").strip()
     if not output_path:
         return
     with Path(output_path).open("a", encoding="utf-8") as output:
         output.write(f"articles_synced={succeeded}\n")
         output.write(f"articles_failed={failed}\n")
+        output.write(f"accounts_failed={len(failed_accounts)}\n")
+        output.write(f"failed_accounts={', '.join(failed_accounts)}\n")
+        output.write(f"diagnostics={' / '.join(sorted(diagnostics))}\n")
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -85,6 +94,7 @@ def _load_accounts(selected_slugs: set[str]) -> list[AccountConfig]:
         slug = str(item.get("slug", "")).strip()
         name = str(item.get("name", "")).strip()
         seed_article_url = str(item.get("seed_article_url", "")).strip()
+        identity_article_url = str(item.get("identity_article_url", "")).strip()
         biz = str(item.get("biz", "")).strip()
         wechat_data_wxid = str(item.get("wechat_data_wxid", "")).strip()
         wechat_id = str(item.get("wechat_id", "")).strip()
@@ -94,6 +104,10 @@ def _load_accounts(selected_slugs: set[str]) -> list[AccountConfig]:
             not SLUG_RE.fullmatch(slug)
             or not name
             or not seed_article_url.startswith("https://mp.weixin.qq.com/")
+            or (
+                identity_article_url
+                and not identity_article_url.startswith("https://mp.weixin.qq.com/s/")
+            )
             or not earliest_value
         ):
             raise ValueError(
@@ -114,6 +128,7 @@ def _load_accounts(selected_slugs: set[str]) -> list[AccountConfig]:
                     slug=slug,
                     name=name,
                     seed_article_url=seed_article_url,
+                    identity_article_url=identity_article_url,
                     biz=biz,
                     wechat_data_wxid=wechat_data_wxid,
                     wechat_id=wechat_id,
@@ -242,13 +257,17 @@ def _collection_state(
     )
 
 
-def _account_reference(account: AccountConfig) -> AccountReference:
+def _account_reference(
+    account: AccountConfig, known_urls: frozenset[str] = frozenset()
+) -> AccountReference:
     return AccountReference(
         name=account.name,
         article_url=account.seed_article_url,
         biz=account.biz,
         wechat_data_wxid=account.wechat_data_wxid,
         wechat_id=account.wechat_id,
+        identity_article_url=account.identity_article_url,
+        known_urls=known_urls,
     )
 
 
@@ -268,17 +287,14 @@ def _collect_articles(
     offset = ""
     prior_urls: set[str] = set()
     reached_incremental_boundary = False
+    reference = _account_reference(account, frozenset(indexed_urls))
 
     # Incremental sync starts at the selected product's newest page; persisted
     # V2 cursors remain reserved for explicit historical backfills.
     for page_position in range(1, max_pages + 1):
-        history_page = client.fetch_history_page(_account_reference(account), offset)
+        history_page = client.fetch_history_page(reference, offset)
         page_articles = [_normalize_article(row) for row in history_page.rows]
         if not page_articles:
-            if page_position == 1:
-                raise RapidAPIError(
-                    f"{account.name} V2 最新文章列表为空，RapidAPI 数据可能尚未刷新"
-                )
             reached_incremental_boundary = True
             break
 
@@ -407,9 +423,10 @@ def _synchronize_account(
     max_pages: int,
     delay_seconds: float,
     history_v2: bool,
-) -> tuple[int, int]:
+) -> tuple[int, int, str]:
     index_path = INDEX_ROOT / f"{account.slug}.json"
     index = _load_json(index_path)
+    client.restore_ids(account.biz, index.get("verifiedAccountIds"))
     existing_entries = index.get("articles", [])
     if not isinstance(existing_entries, list):
         raise ValueError(f"{index_path.name} 的 articles 字段不是数组")
@@ -478,6 +495,7 @@ def _synchronize_account(
             f"[{account.name}] 已归档 {len(existing_entries)}/"
             f"{account.reported_count} 篇，继续探测可能延迟开放的历史分页"
         )
+    list_error = ""
     if history_v2:
         collection = _collect_history_articles(
             client=client,
@@ -491,18 +509,26 @@ def _synchronize_account(
             delay_seconds=delay_seconds,
         )
     else:
-        collection = _collect_articles(
-            client=client,
-            account=account,
-            indexed_ids=indexed_ids,
-            indexed_urls=indexed_urls,
-            indexed_title_dates=indexed_title_dates,
-            backfill_complete=backfill_complete,
-            backfill_next_page=backfill_next_page,
-            backfill_offset=backfill_offset,
-            max_pages=max_pages,
-            delay_seconds=delay_seconds,
-        )
+        try:
+            collection = _collect_articles(
+                client=client,
+                account=account,
+                indexed_ids=indexed_ids,
+                indexed_urls=indexed_urls,
+                indexed_title_dates=indexed_title_dates,
+                backfill_complete=backfill_complete,
+                backfill_next_page=backfill_next_page,
+                backfill_offset=backfill_offset,
+                max_pages=max_pages,
+                delay_seconds=delay_seconds,
+            )
+        except RapidAPIError as error:
+            # A list outage must not starve previously discovered articles.
+            list_error = str(error)
+            print(f"[{account.name}] 列表失败，保留断点并处理重试队列: {error}")
+            collection = CollectionState(
+                [], backfill_complete, backfill_next_page, backfill_offset
+            )
     for article in collection.articles:
         if not _is_indexed(
             article, indexed_ids, indexed_urls, indexed_title_dates
@@ -534,6 +560,9 @@ def _synchronize_account(
             "unavailableArticles": unavailable_articles,
             "articles": entries,
         }
+        verified = client.verified_ids(account.biz)
+        if verified:
+            next_index["verifiedAccountIds"] = verified
         current_without_timestamp = {
             key: value for key, value in index.items() if key != "updatedAt"
         }
@@ -566,7 +595,7 @@ def _synchronize_account(
                 print("  已从微信原文保留正文结构")
             except Exception as direct_error:
                 print(f"  微信原文不可用（{direct_error}），切换详情接口")
-                detail = client.fetch_article_detail(article.url, account.name)
+                detail = client.fetch_article_detail(article.url, account.name, account.biz)
                 downloaded = downloader.download_detail(
                     article, account.name, detail
                 )
@@ -621,7 +650,7 @@ def _synchronize_account(
         print(f"[{account.name}] 以下文章保留到下次同步重试：", file=sys.stderr)
         for article, message in failures:
             print(f"- {article.title}: {message}", file=sys.stderr)
-    return succeeded, len(failures)
+    return succeeded, len(failures), list_error
 
 
 def synchronize(
@@ -641,11 +670,12 @@ def synchronize(
     succeeded = 0
     failed = 0
     account_errors: list[str] = []
+    failed_accounts: list[str] = []
 
     for position, account in enumerate(accounts, start=1):
         print(f"=== 同步公众号：{account.name} ({account.slug}) ===")
         try:
-            account_succeeded, account_failed = _synchronize_account(
+            account_succeeded, account_failed, list_error = _synchronize_account(
                 account=account,
                 client=client,
                 downloader=downloader,
@@ -654,14 +684,18 @@ def synchronize(
                 history_v2=history_v2,
             )
         except (OSError, ValueError, RapidAPIError) as error:
-            account_errors.append(f"{account.name}: {error}")
+            list_error = str(error) or type(error).__name__
             print(f"[{account.name}] 同步失败: {error}", file=sys.stderr)
         else:
             succeeded += account_succeeded
             failed += account_failed
+        if list_error:
+            account_errors.append(f"{account.name}: {list_error}")
+            failed_accounts.append(account.slug)
         if position < len(accounts):
             time.sleep(delay_seconds)
 
+    _write_actions_outputs(succeeded, failed, failed_accounts, client.diagnostics)
     return succeeded, failed, account_errors
 
 
@@ -712,10 +746,8 @@ def main() -> int:
         )
     except (OSError, ValueError, RapidAPIError) as error:
         print(f"同步失败: {error}", file=sys.stderr)
-        _write_actions_outputs(0, 1)
         return 1
 
-    _write_actions_outputs(succeeded, failed + len(account_errors))
     for message in account_errors:
         print(f"- {message}", file=sys.stderr)
     print(

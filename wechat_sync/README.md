@@ -38,8 +38,16 @@ python -m wechat_sync.rapidapi_secrets \
 | 产品 | 文章列表 | 正文详情 | 账号标识 |
 | --- | --- | --- | --- |
 | [Weixin/Wechat Official Accounts Platform](https://rapidapi.com/dataapiman/api/weixin-wechat-official-accounts-platform) | `POST /api/weixin/get-account-history-articles/v2` | `GET /api/weixin/get-article-detail/v4` | 任意公开文章链接 |
-| [WeChat Data](https://rapidapi.com/masxcn/api/wechat-data) | `POST /weixin/getps` | `POST /weixin/artinfo` | `biz` 先经 `/weixin/getinfo` 转为 `gh_*` |
-| [WeChat Official Accounts Data API](https://rapidapi.com/venturessian/api/wechat-Wei-Xin-Gong-Zhong-Hao-official-accounts-data-api) | `GET /wechat-accounts/user-posts` | 不用于归档；实测会重排正文图片 | 配置微信号，或按公众号名称搜索 |
+| [WeChat Data](https://rapidapi.com/masxcn/api/wechat-data) | `POST /weixin/getps` | `POST /weixin/artinfo` | 优先使用已知原始 ID，必要时通过 `/weixin/getinfo` 解析 `biz` |
+| [WeChat Official Accounts Data API](https://rapidapi.com/venturessian/api/wechat-Wei-Xin-Gong-Zhong-Hao-official-accounts-data-api) | `GET /wechat-accounts/user-posts` | 仅提取账号元数据，禁用正文归档 | 微信号、已核实标识、账号搜索、文章元数据 |
+
+### 账号识别与缓存
+
+配置中的 `wechat_id` 供 SIAN 使用，`wechat_data_wxid` 是以 `gh_` 开头的公众号原始 ID。SIAN 优先使用配置的微信号和上次成功的标识，再尝试原始 ID。失效时重新搜索，按 `biz` 或去掉高亮标签和空白后的名称唯一匹配。同名结果有歧义时不取第一条。
+
+搜索没有可用结果且缺少原始 ID 时，V4 用 `identity_article_url` 或默认的 `seed_article_url` 查询公开资料。只有返回的 `biz` 与配置一致才保存 `gh_id`。若原始 ID 无法查列表，还会尝试从 SIAN 的文章元数据提取微信号。上述请求均按需执行。日常 V2 列表的 `AccountInfo.UserName` 和 V4 详情的 `gh_id` 也能补充原始 ID。
+
+每个账号的 `indexes/<slug>.json` 可包含 `verifiedAccountIds`，按 `biz` 绑定公开标识。首次通过 WeChat Data 或 SIAN 获取列表时，需要文章链接的 `__biz` 或已归档链接佐证。空首页、链接归属冲突会触发重新识别或切换产品。翻页期间固定账号和产品，显式历史回补继续使用原 V2 断点。
 
 每套产品使用自己的 `x-rapidapi-host`，但共用同一个 `RAPIDAPI_KEYS` Key 池。以下是历史回补固定使用的 Official Accounts Platform 请求头：
 
@@ -58,7 +66,7 @@ Headers:
 | --- | --- | --- | --- |
 | Convert article link V1 | `GET /api/weixin/convert-article-link/v1`，查询参数 `link` | 规范化后的完整微信文章链接 | 手里只有短链接或中间链接时转换；不是文章下载接口 |
 | Account history V1 | `POST /api/weixin/get-account-history-articles/v1`，查询参数 `url`、`page` | 旧版历史文章列表 | 提供方已标记过期；生产代码不再调用 |
-| Account history V2 | `POST /api/weixin/get-account-history-articles/v2`，表单字段 `url`、`offset` | `MsgList` 和下一页 `PagingInfo.Offset` | 日常增量和历史补录的唯一列表接口 |
+| Account history V2 | `POST /api/weixin/get-account-history-articles/v2`，表单字段 `url`、`offset` | `MsgList` 和下一页 `PagingInfo.Offset` | 日常增量候选之一，显式历史回补固定使用 |
 | Article detail V4 | `GET /api/weixin/get-article-detail/v4`，查询参数 `articleUrl` | 标题、公众号、摘要、封面和完整正文 HTML | 将列表中的每篇文章下载为可归档正文 |
 
 Account history V1/V2 是两个历史文章**列表**版本。提供方已将历史文章 V1 标记为过期并要求迁移，且实测返回 `API INVALID`，因此生产代码已完全移除该调用。V2 从空游标读取最新页时负责日常增量，使用持久化游标时负责历史补录。V4 是单篇文章**详情**接口。名称相似的 Convert article link V1 是独立的链接转换工具，仍可使用，但不能列文章或下载正文。
@@ -160,7 +168,7 @@ python -m wechat_sync.sync \
 
 每页通常有 10 组群发消息。V2 在 RapidAPI 免费套餐中同时消耗普通月额度和独立的 Pro 月额度；实测每个 Key 的 Pro 月额度为 10 次，因此应分批执行。同步器把不透明游标保存在对应索引的 `backfillOffset` 中，下次从断点继续；`backfillNextPage` 仅用于显示进度。
 
-GitHub Action 不启用 `--history-v2`。cron 配置为 `23:30 UTC` 和 `03:17 UTC`（北京时间次日 `07:30` 和当日 `11:17`），用于抵消 GitHub 调度延迟并尽量在北京时间 `09:00`、`16:15–17:00` 实际启动；两次任务都从空游标读取 V2 最新页。显式 `--history-v2` 只用于本地持久化历史断点。两个公众号每天检查两次约消耗 120 次 V2 Pro 调用/月，按每个 Key 10 次计算至少需要 12 个有效 Key，建议准备 15 个以覆盖 31 天、手动执行和失败重试。
+GitHub Action 的 cron 为 `23:30 UTC` 和 `03:17 UTC`，两次都从空游标轮询三套产品。两个公众号每天检查两次，30 天共需 120 次成功的首页请求，另计账号解析、故障切换和正文请求。只有使用 V2 获取列表时才消耗该产品的 Pro 额度。显式 `--history-v2` 只用于本地历史回补。
 
 每批结束后检查状态：
 
@@ -186,7 +194,7 @@ jq '{
 
 同步器分别轮询产品和 Key，均衡消耗各产品互不相通的月度额度。可用性按“产品 × Key”记录：旧 Key 没订阅某个产品时，只会在该产品中跳过，仍可继续调用它已经订阅的另外两套产品。以下情况会禁用当前运行中的单个组合并尝试该产品的下一个 Key：
 
-- HTTP `401`、`403`、`429`。
+- HTTP `401`、`403`、`429`。若 V2 的 `429` 同时显示 `pro-remaining <= 0` 和 `requests-remaining > 0`，仅暂停该 Key 的 V2，保留 V4。
 - 业务码 `100`、`302`、`303`、`500`、`600`、`601`、`602`。
 
 HTTP `5xx`、网络超时、连接失败和业务码 `301` 通常是产品或上游故障，与 Key 无关，因此不会把同一失败请求盲目重复到整个 Key 池，而是直接尝试下一套产品。文章列表在三套产品都失败时报告任务错误；正文在微信原文和两套可信详情产品都失败时，除明确下架的文章外均保留 pending。所有请求都会记录产品、端点、Key 序号及 RapidAPI 返回的额度头，但不会打印 Key 内容。

@@ -43,17 +43,17 @@ EdgeOne Pages / dist
 
 `wechat_sync/rapidapi_secrets.py` 使用隐藏输入维护被 Git 忽略的 `data/wechat/rapidapi-keys.json`。GitHub Actions 通过单个 `RAPIDAPI_KEYS` Secret 读取 JSON Key 数组；截至 `2026-08-11` 当前池中有 15 个 Key，单个 `RAPIDAPI_KEY` 仅作兼容后备。不同 Key 可以订阅不同产品，Key 不会写入日志、仓库或 EdgeOne 环境变量。
 
-`wechat_sync/client.py` 在三套产品和各自可用 Key 间分别轮询，使彼此独立的套餐额度都能参与同步。HTTP 401、403、429 及明确的鉴权、限流和额度业务错误只会禁用当前“产品 × Key”组合；HTTP 5xx、超时和上游采集错误不会盲目轮询整个 Key 池，而是切换产品。Key 数量和订阅组合都可调整，代码不依赖固定矩阵。
+`wechat_sync/client.py` 在三套产品和各自可用 Key 间分别轮询。HTTP 401、403、429 及明确的鉴权、限流和额度业务错误按产品和 Key 隔离。V2 返回 429 且响应头确认仅 Pro 额度耗尽时，该 Key 仍可使用 V4。HTTP 5xx、超时和上游采集错误会触发产品切换。
 
 ### 列表和增量判断
 
 `wechat_sync/client.py` 通过 RapidAPI 轮询 Official Accounts Platform、WeChat Data 和 SIAN WeChat Data。`wechat_sync/sync.py` 读取 `wechat_sync/accounts.json` 和已提交的 `wechat_sync/indexes/*.json`：
 
 1. 日常任务轮询三套产品获取“获得信息差”和“像鳄鱼一样思考”的最新列表页；已弃用的历史文章 V1 不再调用。
-2. 每个公众号通过一篇公开种子文章识别，并独立配置最早收录日期、分页断点、完成索引和失败队列。
+2. 每个公众号独立保存最早收录日期、分页断点、完成索引和失败队列。按 `biz` 核实的原始 ID 和可用的 SIAN 标识存入 `verifiedAccountIds`，后续优先复用，详见[账号识别与缓存](wechat_sync/README.md#账号识别与缓存)。
 3. 同时使用文章 ID、规范化原文链接以及“标题 + 发布日期”去重，兼容旧版短链接和 RapidAPI 长链接。
 4. 日常游标编码产品名，避免混用 cursor/page/offset；本地历史模式固定通过 V2 从 `PagingInfo.Offset` 断点继续。
-5. 失败文章写入 `pendingArticles`，下次执行时与新文章一起处理。
+5. 失败文章写入 `pendingArticles`。日常列表请求失败时仍处理这批已知文章，并保留账号失败信号。
 6. 单篇成功后立即原子更新索引，因此部分失败不会丢失已完成结果。
 7. 请求在产品和 Key 两个维度轮询，未订阅、额度、限流或临时采集失败时按故障类型切换。
 8. 历史补录以 V2 的 `PagingInfo.IsEnd` 为准；`backfillComplete=true`、空 `backfillOffset` 和空 `pendingArticles` 共同表示已到接口末页且下载完整。

@@ -130,6 +130,7 @@ jobs:
         run: npm run build
 
       - name: Commit synchronized content
+        id: publish
         if: steps.changes.outputs.has_sync_changes == 'true'
         run: |
           git config user.name "github-actions[bot]"
@@ -154,54 +155,80 @@ jobs:
           git pull --rebase origin master
           git push origin HEAD:master
 
-      - name: Close resolved synchronization alert
-        if: >-
-          ${{ always() && !failure() &&
-              steps.credentials.outcome == 'success' &&
-              steps.synchronize.outcome == 'success' }}
+      - name: Summarize synchronization and maintain alert
+        if: ${{ always() && !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          issue_number="$(gh issue list --state open --search '微信公众号自动同步失败 in:title' --json number --jq '.[0].number // empty' || true)"
-          if [[ -n "$issue_number" ]]; then
-            gh issue close "$issue_number" --comment "自动同步已恢复：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" || true
-          fi
-
-      - name: Report automation failure
-        if: >-
-          ${{ always() &&
-              (failure() ||
-               steps.credentials.outcome == 'failure' ||
-               steps.synchronize.outcome == 'failure') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          JOB_STATUS: ${{ job.status }}
+          CREDENTIALS: ${{ steps.credentials.outcome }}
+          SYNC: ${{ steps.synchronize.outcome }}
+          INTEGRITY: ${{ steps.integrity.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+          SYNCED: ${{ steps.synchronize.outputs.articles_synced }}
+          ARTICLE_FAILURES: ${{ steps.synchronize.outputs.articles_failed }}
+          ACCOUNT_FAILURES: ${{ steps.synchronize.outputs.accounts_failed }}
+          FAILED_ACCOUNTS: ${{ steps.synchronize.outputs.failed_accounts }}
+          DIAGNOSTICS: ${{ steps.synchronize.outputs.diagnostics }}
         shell: bash
         run: |
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          title="微信公众号自动同步失败"
+          status=1
+          if [[ "$CREDENTIALS" == failure ]]; then
+            message="未读取到 RAPIDAPI_KEYS 或 RAPIDAPI_KEY，请检查仓库 Secrets。"
+          elif [[ "$INTEGRITY" == failure ]]; then
+            message="归档完整性检查失败，本次变更未提交。"
+          elif [[ "$BUILD" == failure ]]; then
+            message="网站构建失败，本次变更未提交。"
+          elif [[ "$PUBLISH" == failure ]]; then
+            message="同步结果提交或推送失败，请检查分支更新和写入权限。"
+          elif [[ "$SYNC" == failure && -n "$SYNCED" ]]; then
+            message="同步未完成。账号失败请检查列表权限、配额和公众号标识。文章失败会保留在重试队列中。"
+          elif [[ "$JOB_STATUS" != success || "$SYNC" != success || "$ACCOUNT_FAILURES" != 0 || "$ARTICLE_FAILURES" != 0 ]]; then
+            message="工作流未正常完成，请检查首个报错步骤。"
+          else
+            message="所有配置的公众号已完成同步。"
+            status=0
+          fi
+
+          report="$RUNNER_TEMP/wechat-report.md"
           {
-            echo "## 微信公众号自动同步失败"
-            echo
-            if [[ "${{ steps.credentials.outcome }}" == "failure" ]]; then
-              echo '未读取到 `RAPIDAPI_KEYS`，也没有读取到兼容用的 `RAPIDAPI_KEY`。'
-            else
-              echo "请检查各 RapidAPI 产品的订阅/配额、第三方采集状态、文章资源下载或 Astro 构建日志。"
+            echo "$message"
+            if [[ -n "$SYNCED" ]]; then
+              echo
+              echo "- 本轮写入 $SYNCED 篇，文章失败 $ARTICLE_FAILURES 篇，账号失败 $ACCOUNT_FAILURES 个。"
+            fi
+            if [[ -n "$FAILED_ACCOUNTS" ]]; then
+              echo "- 失败账号为 $FAILED_ACCOUNTS。"
+            fi
+            if [[ -n "$DIAGNOSTICS" ]]; then
+              echo "- 运行期间出现降级。$DIAGNOSTICS"
             fi
             echo
-            echo "运行记录：${run_url}"
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "[查看本次运行]($run_url)"
+          } > "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
 
-          issue_number="$(gh issue list --state open --search '微信公众号自动同步失败 in:title' --json number --jq '.[0].number // empty' || true)"
-          if [[ "${{ steps.credentials.outcome }}" == "failure" ]]; then
-            guidance='请上传 Key 池 Secret `RAPIDAPI_KEYS`；单个 `RAPIDAPI_KEY` 仅作为兼容后备。'
-          else
-            guidance='请先查看 Synchronize articles 的最终计数和逐篇失败原因：部分文章下载成功时，仍可能因其他文章或账号失败而告警。明确下架的文章会记录在 unavailableArticles 并停止自动重试。某个 Key 的 401/403/429 会自动故障转移；只有全部候选失败时才需检查订阅、配额和账号标识。'
+          # Manage only this workflow's bot issue, never a similarly named user report.
+          if ! number="$(gh issue list --state open --search "$title in:title" \
+            --json number,title,author --jq '
+              map(select(.title == "微信公众号自动同步失败" and .author.is_bot and
+                (.author.login == "app/github-actions" or .author.login == "github-actions")))
+              | .[0].number // empty')"; then
+            echo "::warning::无法读取已有告警，跳过 Issue 更新以免重复创建。"
+            exit "$status"
           fi
-          body="$(printf '自动同步未完成。请查看运行记录：%s\n\n%s' "$run_url" "$guidance")"
-          if [[ -n "$issue_number" ]]; then
-            gh issue comment "$issue_number" --body "$body" || true
+          if [[ "$status" == 0 ]]; then
+            if [[ -n "$number" ]]; then
+              gh issue close "$number" --comment "全部公众号同步已恢复。$run_url" || echo "::warning::关闭告警失败"
+            fi
+          elif [[ -n "$number" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$number" \
+              -F "body=@$report" --silent || echo "::warning::更新告警失败"
           else
-            gh issue create --title "微信公众号自动同步失败" --body "$body" --label "automation" || \
-              gh issue create --title "微信公众号自动同步失败" --body "$body" || true
+            gh issue create --title "$title" --body-file "$report" --label automation || \
+              gh issue create --title "$title" --body-file "$report"
           fi
-          exit 1
+          exit "$status"
