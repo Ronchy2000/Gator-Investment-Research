@@ -48,7 +48,7 @@ Official Accounts Platform 中几个名称相近的端点用途不同：
 | --- | --- | --- | --- |
 | `/api/weixin/convert-article-link/v1` | `GET`，查询参数 `link` | 把微信短链接或中间链接转换为完整文章链接 | 可选工具，不负责列出或下载文章 |
 | `/api/weixin/get-account-history-articles/v1` | `POST`，查询参数 `url`、`page` | 旧版历史文章列表 | 提供方已明确标记过期，生产代码不再调用 |
-| `/api/weixin/get-account-history-articles/v2` | `POST`，表单字段 `url`、`offset` | 使用 `PagingInfo.Offset` 读取最新页或连续历史 | 日常轮询候选之一；本地历史补录固定从保存的游标续传 |
+| `/api/weixin/get-account-history-articles/v2` | `POST`，表单传 `offset` 和 `ghid`、`url` 二者之一 | 日常优先传公众号原始 ID，首页游标留空 | 日常轮询候选之一，本地历史补录沿用原有链接和游标 |
 | `/api/weixin/get-article-detail/v4` | `GET`，查询参数 `articleUrl` | 返回标题、公众号、摘要和完整正文 HTML | 微信原文受限时的可信正文候选之一 |
 
 历史文章 V1 和 V2 是 Official Accounts Platform 的两代列表接口，不是正文详情版本。提供方已将 V1 标记过期，因此该产品只调用 V2。Convert article link V1 是另一个仍可用的链接转换工具；它不能代替列表或正文接口。完整请求示例、返回字段和历史补录操作见 [wechat_sync/README.md](wechat_sync/README.md)。
@@ -214,7 +214,7 @@ jq '{
 | Key 池不是有效 JSON | 网页粘贴内容被修改 | 使用工具重新 `--copy` 或 `--upload` |
 | 某产品 HTTP 401/403 | Key 无效或该 Key 未订阅当前产品 | 正常情况下自动跳过该组合；三套都失败再检查订阅 |
 | 某产品 HTTP 429 | 额度耗尽或触发限流 | V2 的 Pro 额度用尽且普通额度有剩余时保留 V4，其他情况按产品切换 Key |
-| SIAN 搜索未能唯一匹配公众号 | 缺少明确的账号匹配 | 自动尝试从公开文章解析标识。持续失败时核对 `accounts.json` 的 `biz`、微信号和识别文章 |
+| SIAN 搜索未能唯一匹配公众号 | 缺少明确的账号匹配 | 自动从同一公众号的近期归档核实标识。持续失败时核对 `accounts.json` 的 `biz` 和微信号，无需每天更换文章链接 |
 | 列表缺少可核对的链接或归属冲突 | 账号标识失效或服务返回异常 | 检查最近的 `verifiedAccountIds` 与原文链接，保留已有归档，禁止按同名结果强制入库 |
 | 历史文章 V1 的 HTTP 503 / 业务码 300 `API INVALID` | 调用了已弃用端点 | 更新到当前代码；生产同步不再调用 V1 |
 | 业务码 301 / HTTP 5xx / 网络超时 | 某套产品上游临时采集失败 | 不盲目轮询全部 Key；自动尝试下一套产品 |

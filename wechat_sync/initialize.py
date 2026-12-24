@@ -53,7 +53,6 @@ def _save_account(
     }
     for key, value in (
         ("biz", biz),
-        ("identity_article_url", ""),
         ("wechat_data_wxid", wechat_data_wxid),
         ("wechat_id", wechat_id),
     ):

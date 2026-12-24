@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from .client import (
@@ -43,7 +43,6 @@ class AccountConfig:
     wechat_id: str
     earliest: date
     reported_count: Optional[int]
-    identity_article_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -94,7 +93,6 @@ def _load_accounts(selected_slugs: set[str]) -> list[AccountConfig]:
         slug = str(item.get("slug", "")).strip()
         name = str(item.get("name", "")).strip()
         seed_article_url = str(item.get("seed_article_url", "")).strip()
-        identity_article_url = str(item.get("identity_article_url", "")).strip()
         biz = str(item.get("biz", "")).strip()
         wechat_data_wxid = str(item.get("wechat_data_wxid", "")).strip()
         wechat_id = str(item.get("wechat_id", "")).strip()
@@ -104,10 +102,6 @@ def _load_accounts(selected_slugs: set[str]) -> list[AccountConfig]:
             not SLUG_RE.fullmatch(slug)
             or not name
             or not seed_article_url.startswith("https://mp.weixin.qq.com/")
-            or (
-                identity_article_url
-                and not identity_article_url.startswith("https://mp.weixin.qq.com/s/")
-            )
             or not earliest_value
         ):
             raise ValueError(
@@ -128,7 +122,6 @@ def _load_accounts(selected_slugs: set[str]) -> list[AccountConfig]:
                     slug=slug,
                     name=name,
                     seed_article_url=seed_article_url,
-                    identity_article_url=identity_article_url,
                     biz=biz,
                     wechat_data_wxid=wechat_data_wxid,
                     wechat_id=wechat_id,
@@ -258,15 +251,36 @@ def _collection_state(
 
 
 def _account_reference(
-    account: AccountConfig, known_urls: frozenset[str] = frozenset()
+    account: AccountConfig,
+    archived: Iterable[dict[str, Any]] = (),
+    known_urls: frozenset[str] = frozenset(),
+    *,
+    history_v2: bool = False,
 ) -> AccountReference:
+    # The archive is newest first. Only use published articles from this biz,
+    # never pending downloads or removed posts, to look up account metadata.
+    recent: list[str] = []
+    for entry in archived:
+        if not isinstance(entry, dict) or not account.biz:
+            continue
+        url = str(entry.get("sourceUrl", "")).strip()
+        if not url.startswith("https://mp.weixin.qq.com/s?"):
+            continue
+        query = parse_qs(urlsplit(url).query)
+        if query.get("__biz") != [account.biz] or not query.get("mid"):
+            continue
+        if url not in recent:
+            recent.append(url)
+        if len(recent) == 2:
+            break
     return AccountReference(
         name=account.name,
         article_url=account.seed_article_url,
         biz=account.biz,
         wechat_data_wxid=account.wechat_data_wxid,
         wechat_id=account.wechat_id,
-        identity_article_url=account.identity_article_url,
+        recent_urls=tuple(recent),
+        history_v2=history_v2,
         known_urls=known_urls,
     )
 
@@ -274,6 +288,7 @@ def _account_reference(
 def _collect_articles(
     client: RapidAPIClient,
     account: AccountConfig,
+    reference: AccountReference,
     indexed_ids: set[str],
     indexed_urls: set[str],
     indexed_title_dates: set[tuple[str, date]],
@@ -287,7 +302,6 @@ def _collect_articles(
     offset = ""
     prior_urls: set[str] = set()
     reached_incremental_boundary = False
-    reference = _account_reference(account, frozenset(indexed_urls))
 
     # Incremental sync starts at the selected product's newest page; persisted
     # V2 cursors remain reserved for explicit historical backfills.
@@ -367,7 +381,7 @@ def _collect_history_articles(
     for page_position in range(1, max_pages + 1):
         try:
             history_page = client.fetch_history_page(
-                _account_reference(account),
+                _account_reference(account, history_v2=True),
                 offset,
                 preferred_provider="justone",
             )
@@ -513,6 +527,9 @@ def _synchronize_account(
             collection = _collect_articles(
                 client=client,
                 account=account,
+                reference=_account_reference(
+                    account, existing_entries, frozenset(indexed_urls)
+                ),
                 indexed_ids=indexed_ids,
                 indexed_urls=indexed_urls,
                 indexed_title_dates=indexed_title_dates,

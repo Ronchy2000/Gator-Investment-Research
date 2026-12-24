@@ -9,7 +9,7 @@
 | `huode-xinxicha` | 获得信息差 | 每日信息 | 自 `2026-06-15` 起 |
 | `like-a-gator` | 像鳄鱼一样思考 | 每日复盘 | `2023-07-22` 至今，V2 历史补录已完成 |
 
-非敏感配置位于 `accounts.json`。每个公众号通过 `seed_article_url` 中的一篇公开文章识别，不再需要微信读书 `mp_id`、`vid` 或 token。
+非敏感配置位于 `accounts.json`。每天从公众号的最新列表中发现新文章，按列表中的各篇原文地址下载。账号归属通过 `biz` 核对，无需每天更新配置中的文章链接。
 
 ## Key 池
 
@@ -37,7 +37,7 @@ python -m wechat_sync.rapidapi_secrets \
 
 | 产品 | 文章列表 | 正文详情 | 账号标识 |
 | --- | --- | --- | --- |
-| [Weixin/Wechat Official Accounts Platform](https://rapidapi.com/dataapiman/api/weixin-wechat-official-accounts-platform) | `POST /api/weixin/get-account-history-articles/v2` | `GET /api/weixin/get-article-detail/v4` | 任意公开文章链接 |
+| [Weixin/Wechat Official Accounts Platform](https://rapidapi.com/dataapiman/api/weixin-wechat-official-accounts-platform) | `POST /api/weixin/get-account-history-articles/v2` | `GET /api/weixin/get-article-detail/v4` | 优先使用原始 ID，也支持该账号的公开文章链接 |
 | [WeChat Data](https://rapidapi.com/masxcn/api/wechat-data) | `POST /weixin/getps` | `POST /weixin/artinfo` | 优先使用已知原始 ID，必要时通过 `/weixin/getinfo` 解析 `biz` |
 | [WeChat Official Accounts Data API](https://rapidapi.com/venturessian/api/wechat-Wei-Xin-Gong-Zhong-Hao-official-accounts-data-api) | `GET /wechat-accounts/user-posts` | 仅提取账号元数据，禁用正文归档 | 微信号、已核实标识、账号搜索、文章元数据 |
 
@@ -45,7 +45,9 @@ python -m wechat_sync.rapidapi_secrets \
 
 配置中的 `wechat_id` 供 SIAN 使用，`wechat_data_wxid` 是以 `gh_` 开头的公众号原始 ID。SIAN 优先使用配置的微信号和上次成功的标识，再尝试原始 ID。失效时重新搜索，按 `biz` 或去掉高亮标签和空白后的名称唯一匹配。同名结果有歧义时不取第一条。
 
-搜索没有可用结果且缺少原始 ID 时，V4 用 `identity_article_url` 或默认的 `seed_article_url` 查询公开资料。只有返回的 `biz` 与配置一致才保存 `gh_id`。若原始 ID 无法查列表，还会尝试从 SIAN 的文章元数据提取微信号。上述请求均按需执行。日常 V2 列表的 `AccountInfo.UserName` 和 V4 详情的 `gh_id` 也能补充原始 ID。
+日常同步优先使用公众号原始 ID 调用 [V2 列表接口](https://docs.justoneapi.com/zh/api/wechat-official-accounts/account-historical-articles-v2)，传空 `offset` 获取最新列表。若缺少原始 ID 或列表无法核实，则从已归档的 `articles` 中选取最近两条与 `biz` 一致的原文长链接，跳过待下载和下架记录。文章失效时可改用另一条，翻页时沿用首次成功的账号参数。原有 `seed_article_url` 保留给缺少可用归档的账号和显式历史回补，以兼容已有断点。
+
+搜索没有可用结果且缺少原始 ID 时，V4 可通过近期归档文章查询公开资料。只有返回的 `biz` 与配置一致才保存 `gh_id`。若原始 ID 无法查列表，还会尝试从 SIAN 的文章元数据提取微信号。上述请求均按需执行。日常 V2 列表的 `AccountInfo.UserName` 和 V4 详情的 `gh_id` 也能补充原始 ID。
 
 每个账号的 `indexes/<slug>.json` 可包含 `verifiedAccountIds`，按 `biz` 绑定公开标识。首次通过 WeChat Data 或 SIAN 获取列表时，需要文章链接的 `__biz` 或已归档链接佐证。空首页、链接归属冲突会触发重新识别或切换产品。翻页期间固定账号和产品，显式历史回补继续使用原 V2 断点。
 
@@ -66,7 +68,7 @@ Headers:
 | --- | --- | --- | --- |
 | Convert article link V1 | `GET /api/weixin/convert-article-link/v1`，查询参数 `link` | 规范化后的完整微信文章链接 | 手里只有短链接或中间链接时转换；不是文章下载接口 |
 | Account history V1 | `POST /api/weixin/get-account-history-articles/v1`，查询参数 `url`、`page` | 旧版历史文章列表 | 提供方已标记过期；生产代码不再调用 |
-| Account history V2 | `POST /api/weixin/get-account-history-articles/v2`，表单字段 `url`、`offset` | `MsgList` 和下一页 `PagingInfo.Offset` | 日常增量候选之一，显式历史回补固定使用 |
+| Account history V2 | `POST /api/weixin/get-account-history-articles/v2`，表单传 `offset` 和 `ghid`、`url` 二者之一 | `MsgList` 和下一页 `PagingInfo.Offset` | 日常增量候选之一，显式历史回补固定使用 |
 | Article detail V4 | `GET /api/weixin/get-article-detail/v4`，查询参数 `articleUrl` | 标题、公众号、摘要、封面和完整正文 HTML | 将列表中的每篇文章下载为可归档正文 |
 
 Account history V1/V2 是两个历史文章**列表**版本。提供方已将历史文章 V1 标记为过期并要求迁移，且实测返回 `API INVALID`，因此生产代码已完全移除该调用。V2 从空游标读取最新页时负责日常增量，使用持久化游标时负责历史补录。V4 是单篇文章**详情**接口。名称相似的 Convert article link V1 是独立的链接转换工具，仍可使用，但不能列文章或下载正文。
@@ -112,11 +114,13 @@ history = requests.post(
 )
 history.raise_for_status()
 
-# 正文下载：把列表返回的文章 URL 传给 V4。
+# 以列表中第一篇文章为例。实际同步器会遍历各组消息并跳过已归档文章。
+messages = history.json()["data"]["MsgList"]["Msg"]
+latest_url = messages[0]["AppMsg"]["DetailInfo"][0]["ContentUrl"]
 detail = requests.get(
     f"{base_url}/api/weixin/get-article-detail/v4",
     headers=headers,
-    params={"articleUrl": article_url},
+    params={"articleUrl": latest_url},
     timeout=120,
 )
 detail.raise_for_status()

@@ -77,7 +77,8 @@ class AccountReference:
     biz: str = ""
     wechat_data_wxid: str = ""
     wechat_id: str = ""
-    identity_article_url: str = ""
+    recent_urls: tuple[str, ...] = ()
+    history_v2: bool = False
     known_urls: frozenset[str] = frozenset()
 
 
@@ -781,6 +782,7 @@ class RapidAPIClient:
         self._exhausted_v2: set[int] = set()
         self._verified_ids: dict[str, dict[str, str]] = {}
         self._active_ids: dict[tuple[str, str], str] = {}
+        self._v2_lookup: dict[str, dict[str, str]] = {}
         self.diagnostics: set[str] = set()
 
     def restore_ids(self, biz: str, saved: Any) -> None:
@@ -1089,29 +1091,91 @@ class RapidAPIClient:
                 else:
                     self.diagnostics.add("SIAN 搜索未能唯一匹配公众号")
 
-        if reference.biz and not (original or reference.wechat_data_wxid):
+        if reference.recent_urls and not (original or reference.wechat_data_wxid):
             # V4 uses ordinary quota even when the V2 Pro bucket is empty.
             v4 = next(item for item in self._providers if item.name == "justone")
-            url = reference.identity_article_url or reference.article_url
-            try:
-                self._v4_data(v4, url, reference.biz)
-            except RapidAPIError as error:
-                print(f"V4 文章未能解析公众号（{error}）")
-            identifier = self._verified_ids.get(reference.biz, {}).get("wechat-data", "")
-            if not identifier:
+            for url in reference.recent_urls:
+                try:
+                    self._v4_data(v4, url, reference.biz)
+                except (RapidAPIProviderUnavailable, RapidAPINetworkError) as error:
+                    print(f"V4 账号资料暂不可用（{error}）")
+                    break
+                except RapidAPIError as error:
+                    print(f"V4 无法从该篇归档核实公众号（{error}）")
+                    continue
+                identifier = self._verified_ids.get(reference.biz, {}).get(
+                    "wechat-data", ""
+                )
+                if identifier:
+                    yield identifier
+                    break
+            if not self._verified_ids.get(reference.biz, {}).get("wechat-data"):
                 self.diagnostics.add("V4 未能从文章核实原始 ID")
-            yield identifier
 
         # SIAN article metadata may supply an alias when gh_* is unsupported.
         # Its HTML is never used for archival.
-        payload = self._with_key_failover(
-            provider,
-            lambda key: self._request_json(
-                provider, key, "GET", SIAN_DETAIL_PATH,
-                {"articleUrl": reference.identity_article_url or reference.article_url},
-            ),
-        )
-        yield _extract_account_id(payload, reference)
+        for url in reference.recent_urls:
+            try:
+                payload = self._with_key_failover(
+                    provider,
+                    lambda key: self._request_json(
+                        provider, key, "GET", SIAN_DETAIL_PATH, {"articleUrl": url}
+                    ),
+                )
+            except (RapidAPIProviderUnavailable, RapidAPINetworkError):
+                raise
+            except RapidAPIError as error:
+                print(f"SIAN 无法从该篇归档核实公众号（{error}）")
+                continue
+            yield _extract_account_id(payload, reference)
+
+    def _fetch_v2_history(
+        self, provider: _Provider, reference: AccountReference, cursor: str
+    ) -> HistoryPage:
+        # V2 accepts exactly one of ghid and url. Only the offset selects a page.
+        # Explicit backfills retain their original seed and opaque cursor.
+        cache_key = reference.biz or reference.article_url
+        lookups: list[dict[str, str]] = []
+        if reference.history_v2:
+            lookups.append({"url": reference.article_url})
+        elif cursor:
+            lookups.append(self._v2_lookup.get(cache_key, {"url": reference.article_url}))
+        else:
+            saved = self._verified_ids.get(reference.biz, {})
+            ghid = saved.get("wechat-data") or reference.wechat_data_wxid
+            if reference.biz and ghid.startswith("gh_") and WECHAT_ID_RE.fullmatch(ghid):
+                lookups.append({"ghid": ghid})
+            urls = reference.recent_urls or (reference.article_url,)
+            lookups.extend({"url": url} for url in urls)
+
+        for lookup in lookups:
+            try:
+                payload = self._with_key_failover(
+                    provider,
+                    lambda key: self._request_json(
+                        provider, key, "POST", HISTORY_PATH,
+                        {**lookup, "offset": cursor},
+                        body_mode="form",
+                    ),
+                    history_v2=True,
+                )
+                page = _extract_history_page(payload)
+                verified = _check_history_page(page, reference, cursor)
+                if "ghid" in lookup and not cursor and not verified:
+                    raise RapidAPIError("V2 原始 ID 返回的列表缺少账号归属证据")
+            except (RapidAPIProviderUnavailable, RapidAPINetworkError):
+                raise
+            except RapidAPIError as error:
+                if lookup == lookups[-1]:
+                    raise
+                print(f"V2 账号列表异常（{error}），换用同一公众号的文章链接")
+                continue
+            self._v2_lookup[cache_key] = lookup
+            info = payload["data"].get("AccountInfo")
+            if verified and isinstance(info, dict):
+                self._remember_original(reference.biz, _text(info.get("UserName")))
+            return page
+        raise RapidAPIError("V2 缺少公众号文章链接")
 
     def _fetch_history_from_provider(
         self,
@@ -1120,20 +1184,7 @@ class RapidAPIClient:
         cursor: str,
     ) -> HistoryPage:
         if provider.name == "justone":
-            payload = self._with_key_failover(
-                provider,
-                lambda key: self._request_json(
-                    provider, key, "POST", HISTORY_PATH,
-                    {"url": reference.article_url, "offset": cursor},
-                    body_mode="form",
-                ),
-                history_v2=True,
-            )
-            page = _extract_history_page(payload)
-            info = payload["data"].get("AccountInfo")
-            if _check_history_page(page, reference, cursor) and isinstance(info, dict):
-                self._remember_original(reference.biz, _text(info.get("UserName")))
-            return page
+            return self._fetch_v2_history(provider, reference, cursor)
 
         cache_key = (provider.name, reference.biz or reference.name)
         candidates: Iterable[str]
