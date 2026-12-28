@@ -21,6 +21,7 @@ from .client import (
     RapidAPIClient,
     RapidAPIError,
     load_api_key_pool,
+    load_justone_token,
 )
 from .downloader import ArticleSummary, WeChatArticleDownloader
 
@@ -182,6 +183,7 @@ def _normalize_article(item: dict[str, Any]) -> ArticleSummary:
         url=url,
         cover_url=cover_url,
         published_at=_timestamp(published_value),
+        download_url=_first_string(item, ("downloadUrl",)),
     )
 
 
@@ -678,11 +680,14 @@ def synchronize(
 ) -> tuple[int, int, list[str]]:
     accounts = _load_accounts(selected_slugs)
     key_pool = load_api_key_pool()
-    client = RapidAPIClient(key_pool)
+    justone_token = "" if history_v2 else load_justone_token()
+    client = RapidAPIClient(key_pool, justone_token=justone_token)
     print(
         f"已加载 {client.key_count} 个 RapidAPI Key、{client.provider_count} 套产品，"
         "按产品和 Key 分别轮换并自动故障转移"
     )
+    if justone_token:
+        print("JustOneAPI 已配置，仅在全部 RapidAPI 增量列表来源失败后调用")
     downloader = WeChatArticleDownloader()
     succeeded = 0
     failed = 0

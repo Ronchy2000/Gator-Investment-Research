@@ -1,4 +1,4 @@
-"""RapidAPI client with product-aware and API-key-aware failover."""
+"""WeChat sources with RapidAPI rotation and an optional paid list fallback."""
 
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ import requests
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEY_FILE = PROJECT_ROOT / "data" / "wechat" / "rapidapi-keys.json"
+JUSTONE_TOKEN_FILE = DEFAULT_KEY_FILE.with_name("justoneapi-token")
+JUSTONE_HISTORY_URL = "https://api.justoneapi.com/api/weixin/get-account-history-articles/v1"
+JUSTONE_CURSOR_PREFIX = "justoneapi:v1:"
 DEFAULT_API_HOST = "weixin-wechat-official-accounts-platform.p.rapidapi.com"
 DEFAULT_API_URL = f"https://{DEFAULT_API_HOST}"
 HISTORY_PATH = "/api/weixin/get-account-history-articles/v2"
@@ -243,6 +246,18 @@ def load_api_key_pool(path: Path = DEFAULT_KEY_FILE) -> APIKeyPool:
         raise RapidAPIKeyError(f"无法读取本地 RapidAPI Key 池: {error}") from error
 
 
+def load_justone_token() -> str:
+    """Keep the paid token separate from the RapidAPI key pool."""
+    token = os.environ.get("JUSTONEAPI_TOKEN", "").strip()
+    if token or not JUSTONE_TOKEN_FILE.exists():
+        return token
+    try:
+        return JUSTONE_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        print("无法读取本地 JustOneAPI 凭据，本次仅使用 RapidAPI")
+        return ""
+
+
 def _field_name(value: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
@@ -342,6 +357,10 @@ def _validate_payload(
     success = _direct_value(payload, ("ok", "success"))
     code_value = _direct_value(payload, ("code", "status_code"))
     message = _error_message(payload)
+    if provider.name == "sian" and (
+        payload.get("sample") is True or "example only" in message.casefold()
+    ):
+        raise RapidAPIKeyError("当前订阅只返回示例数据")
     if _is_key_error(message):
         raise RapidAPIKeyError(message)
     if success is False or str(success).strip().lower() == "false":
@@ -430,7 +449,8 @@ def _extract_history_page(payload: Any) -> HistoryPage:
         for position, detail in enumerate(details, start=1):
             if not isinstance(detail, dict):
                 continue
-            url = _canonical_article_url(detail.get("ContentUrl"))
+            raw_url = detail.get("ContentUrl")
+            url = _canonical_article_url(raw_url)
             if not url or published is None:
                 continue
             identity = {
@@ -442,6 +462,7 @@ def _extract_history_page(payload: Any) -> HistoryPage:
                     "id": _stable_article_id(url, identity),
                     "title": _text(detail.get("Title")),
                     "url": url,
+                    "downloadUrl": html_module.unescape(_https_url(raw_url)),
                     "coverUrl": _https_url(detail.get("CoverImgUrl")),
                     "publishTime": published,
                 }
@@ -455,6 +476,68 @@ def _extract_history_page(payload: Any) -> HistoryPage:
     next_offset = _text(paging_info.get("Offset"))
     is_end = _text(paging_info.get("IsEnd") or "0").lower() in {"1", "true"}
     return HistoryPage(rows=rows, next_offset=next_offset, is_end=is_end)
+
+
+def _justone_history_page(data: Any, ghid: str, biz: str, offset: str) -> HistoryPage:
+    """Parse the direct V1 contract, separate from RapidAPI's V2 paging."""
+    if not isinstance(data, dict) or data.get("biz_username") != ghid:
+        raise RapidAPIError("JustOneAPI 返回的公众号原始 ID 不符")
+    messages = data.get("articles")
+    if not isinstance(messages, list) or (not messages and not offset):
+        raise RapidAPIError("JustOneAPI 未返回有效的文章列表")
+
+    rows = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise RapidAPIError("JustOneAPI 文章记录格式错误")
+        base = message.get("baseInfo")
+        app = message.get("appMsg")
+        published = base.get("dateTime") if isinstance(base, dict) else None
+        details = app.get("detailInfo") if isinstance(app, dict) else None
+        if not isinstance(details, list) or not details:
+            raise RapidAPIError("JustOneAPI 文章分组缺少详情")
+        for item in details:
+            if not isinstance(item, dict):
+                raise RapidAPIError("JustOneAPI 文章详情格式错误")
+            timestamp = published or item.get("sendTime")
+            if not re.fullmatch(r"[1-9]\d{9}", _text(timestamp)):
+                raise RapidAPIError("JustOneAPI 缺少有效发布时间")
+            # Keep the signed WeChat URL in memory only. Published URLs and
+            # retry records use the stable four-parameter article identity.
+            download_url = html_module.unescape(_https_url(item.get("contentUrl")))
+            parsed = urlsplit(download_url)
+            query = parse_qs(parsed.query)
+            if (
+                parsed.scheme != "https"
+                or parsed.netloc.lower() != "mp.weixin.qq.com"
+                or parsed.path != "/s"
+                or query.get("__biz") != [biz]
+                or any(len(query.get(key, [])) != 1 for key in ("mid", "idx", "sn"))
+                or not query["mid"][0].isdigit()
+                or not query["idx"][0].isdigit()
+            ):
+                raise RapidAPIError("JustOneAPI 文章链接无效或与目标公众号不符")
+            url = _canonical_article_url(download_url)
+            rows.append(
+                {
+                    "id": _stable_article_id(url, {}),
+                    "title": _text(item.get("title")),
+                    "url": url,
+                    "downloadUrl": download_url,
+                    "coverUrl": _https_url(item.get("coverImgUrl")),
+                    "publishTime": timestamp,
+                }
+            )
+
+    cursor = _text(data.get("next_offset"))
+    end = _boolean_value(data.get("is_end"))
+    if (end is False and not cursor) or (cursor and cursor == offset):
+        raise RapidAPIError("JustOneAPI 分页游标缺失或重复")
+    return HistoryPage(
+        rows=rows,
+        next_offset=JUSTONE_CURSOR_PREFIX + cursor if cursor and not end else "",
+        is_end=end is True or not cursor,
+    )
 
 
 def _article_rows(payload: Any) -> list[dict[str, Any]]:
@@ -497,6 +580,7 @@ def _article_rows(payload: Any) -> list[dict[str, Any]]:
                 "id": _stable_article_id(url, identity),
                 "title": _text(next_context.get("title")),
                 "url": url,
+                "downloadUrl": html_module.unescape(_https_url(direct_url)),
                 "coverUrl": _https_url(next_context.get("cover")),
                 "publishTime": published,
             }
@@ -753,8 +837,11 @@ class RapidAPIClient:
         key_pool: APIKeyPool,
         timeout_seconds: int = 120,
         api_url: str = DEFAULT_API_URL,
+        *,
+        justone_token: str = "",
     ) -> None:
         self._keys = key_pool.keys
+        self._justone_token = justone_token
         self._timeout_seconds = timeout_seconds
         self._session = requests.Session()
         self._session.headers.update(
@@ -905,6 +992,11 @@ class RapidAPIClient:
                     raise HistoryQuotaError("HTTP 429，V2 Pro 额度耗尽")
 
         response_text = (response.text or "").strip()
+        # RapidAPI routes can differ by subscription version. A missing
+        # endpoint for one SIAN key must not skip the remaining free keys.
+        if provider.name == "sian" and response.status_code == 404:
+            if f"Endpoint '{path}' does not exist" in response_text:
+                raise RapidAPIKeyError("当前订阅版本缺少该接口")
         if response.status_code in {401, 403, 429}:
             raise RapidAPIKeyError(
                 f"{provider.label} 返回 HTTP {response.status_code}"
@@ -1242,6 +1334,50 @@ class RapidAPIClient:
             )
         return _extract_generic_history_page(payload, provider, cursor)
 
+    def _fetch_justone_fallback(
+        self, reference: AccountReference, offset: str
+    ) -> HistoryPage:
+        saved = self._verified_ids.get(reference.biz, {})
+        ghid = saved.get("wechat-data") or reference.wechat_data_wxid
+        if not self._justone_token or not reference.biz or not re.fullmatch(
+            r"gh_[A-Za-z0-9_-]+", ghid
+        ):
+            raise RapidAPIProviderUnavailable("缺少 JustOneAPI 凭据或公众号原始 ID")
+
+        # Never forward a token to redirects or log the response: it includes
+        # requestParams, which may echo credentials.
+        print(f"[{reference.name}] 使用 JustOneAPI 付费兜底查询一页文章")
+        self.diagnostics.add("已调用 JustOneAPI 付费列表兜底")
+        try:
+            response = self._session.post(
+                JUSTONE_HISTORY_URL,
+                data={
+                    "token": self._justone_token,
+                    "username": ghid,
+                    "itemShowType": "ARTICLE",
+                    "offset": offset,
+                },
+                allow_redirects=False,
+                timeout=self._timeout_seconds,
+            )
+        except requests.RequestException as error:
+            raise RapidAPINetworkError(
+                f"JustOneAPI 请求失败（{type(error).__name__}）"
+            ) from None
+        if response.status_code != 200:
+            raise RapidAPIError(f"JustOneAPI HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError:
+            raise RapidAPIError("JustOneAPI 返回了无效 JSON") from None
+        code = _business_code(payload)
+        if code != 0:
+            if code in {100, 302, 303, 600, 601, 602}:
+                self._justone_token = ""
+                self.diagnostics.add(f"JustOneAPI 鉴权、限流或额度错误（{code}）")
+            raise RapidAPIError(f"JustOneAPI 业务错误 {code}")
+        return _justone_history_page(payload.get("data"), ghid, reference.biz, offset)
+
     def fetch_history_page(
         self,
         reference: AccountReference | str,
@@ -1254,15 +1390,32 @@ class RapidAPIClient:
             if isinstance(reference, AccountReference)
             else AccountReference(name="", article_url=reference)
         )
+        if offset.startswith(JUSTONE_CURSOR_PREFIX):
+            cursor = offset.removeprefix(JUSTONE_CURSOR_PREFIX)
+            if preferred_provider or account_reference.history_v2 or not cursor:
+                raise RapidAPIError("JustOneAPI 游标不能用于其他来源")
+            return self._fetch_justone_fallback(account_reference, cursor)
         cursor_provider, provider_cursor = _decode_cursor(offset)
         provider_name = preferred_provider or cursor_provider
-        provider, page = self._with_provider_failover(
-            "history",
-            lambda item: self._fetch_history_from_provider(
-                item, account_reference, provider_cursor
-            ),
-            provider_name=provider_name,
-        )
+        try:
+            provider, page = self._with_provider_failover(
+                "history",
+                lambda item: self._fetch_history_from_provider(
+                    item, account_reference, provider_cursor
+                ),
+                provider_name=provider_name,
+            )
+        except RapidAPIError:
+            # Paid calls stay outside rotation. Only a failed incremental
+            # first page may start a new direct V1 pagination chain.
+            if (
+                provider_name
+                or offset
+                or account_reference.history_v2
+                or not self._justone_token
+            ):
+                raise
+            return self._fetch_justone_fallback(account_reference, "")
         next_offset = page.next_offset
         if preferred_provider is None:
             next_offset = _encode_cursor(provider.name, next_offset)

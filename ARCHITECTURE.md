@@ -5,10 +5,10 @@
 ## 数据流
 
 ```text
-GitHub Secret: RAPIDAPI_KEYS
+GitHub Secrets: RAPIDAPI_KEYS + 可选 JUSTONEAPI_TOKEN
       |
       v
-RapidAPI 三产品列表 + 原文/可信正文详情
+RapidAPI 三套列表 → 均失败才直连 JustOneAPI V1
       |
       v
 wechat_sync/sync.py
@@ -49,7 +49,7 @@ EdgeOne Pages / dist
 
 `wechat_sync/client.py` 通过 RapidAPI 轮询 Official Accounts Platform、WeChat Data 和 SIAN WeChat Data。`wechat_sync/sync.py` 读取 `wechat_sync/accounts.json` 和已提交的 `wechat_sync/indexes/*.json`：
 
-1. 日常任务轮询三套产品获取“获得信息差”和“像鳄鱼一样思考”的最新列表页；已弃用的历史文章 V1 不再调用。
+1. 两个公众号分别轮询三套 RapidAPI 产品。若首屏列表全部失败且已配置单独的 `JUSTONEAPI_TOKEN`，再直连 JustOneAPI 的历史文章 V1。官网 V1 游标只在本次增量中使用。
 2. 每个公众号独立保存最早收录日期、分页断点、完成索引和失败队列。按 `biz` 核实的原始 ID 和可用的 SIAN 标识存入 `verifiedAccountIds`，后续优先复用，详见[账号识别与缓存](wechat_sync/README.md#账号识别与缓存)。
 3. 同时使用文章 ID、规范化原文链接以及“标题 + 发布日期”去重，兼容旧版短链接和 RapidAPI 长链接。
 4. 日常游标编码产品名，避免混用 cursor/page/offset；本地历史模式固定通过 V2 从 `PagingInfo.Offset` 断点继续。
@@ -58,7 +58,7 @@ EdgeOne Pages / dist
 7. 请求在产品和 Key 两个维度轮询，未订阅、额度、限流或临时采集失败时按故障类型切换。
 8. 历史补录以 V2 的 `PagingInfo.IsEnd` 为准；`backfillComplete=true`、空 `backfillOffset` 和空 `pendingArticles` 共同表示已到接口末页且下载完整。
 
-日常 Action 默认只请求每个公众号最新一页，上午和下午都在三套产品间轮询。两个公众号每天检查两次约产生 120 次列表请求/月，实际消耗分散到各产品独立额度。显式 `--history-v2` 模式仍保存 Official Accounts Platform 的 offset 并从断点继续，应只在本地按该产品剩余额度分批运行。截至 `2026-08-05`，“像鳄鱼一样思考”已通过 V2 到达真实末页；清理 7 份旧编码损坏的重复归档后，共有 581 篇唯一文章，最早至 `2023-07-22`。结果仍多于此前页面显示的 562 篇，证明公开总数不能作为完成依据。
+日常 Action 默认只请求每个公众号最新一页，上午和下午都在三套产品间轮询。两个公众号每天检查两次约产生 120 次列表请求/月，免费来源全部不可用时由官网付费兜底，详见[费用与配置](AUTOMATION.md#justoneapi-付费兜底)。显式 `--history-v2` 模式仍保存 Official Accounts Platform 的 offset 并从断点继续，应只在本地按该产品剩余额度分批运行。截至 `2026-08-05`，“像鳄鱼一样思考”已通过 V2 到达真实末页；清理 7 份旧编码损坏的重复归档后，共有 581 篇唯一文章，最早至 `2023-07-22`。结果仍多于此前页面显示的 562 篇，证明公开总数不能作为完成依据。
 
 ### 正文和媒体
 

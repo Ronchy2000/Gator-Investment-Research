@@ -70,6 +70,8 @@ jobs:
         id: synchronize
         if: steps.credentials.outcome == 'success'
         continue-on-error: true
+        env:
+          JUSTONEAPI_TOKEN: ${{ secrets.JUSTONEAPI_TOKEN }}
         shell: bash
         run: |
           echo "同步模式：三套 RapidAPI 产品轮询增量"
@@ -77,6 +79,9 @@ jobs:
             echo "## 文章列表同步策略"
             echo
             echo "- 日常增量轮询三套微信公众号产品；未订阅的 Key × 产品组合会被自动隔离。"
+            if [[ -n "$JUSTONEAPI_TOKEN" ]]; then
+              echo "- 三套 RapidAPI 均无法获取有效列表时才调用 JustOneAPI 付费列表。"
+            fi
             echo "- 显式历史回补仍固定使用 Official Accounts Platform V2，保护已有 offset 断点。"
           } >> "$GITHUB_STEP_SUMMARY"
           python -u -m wechat_sync.sync --max-pages "$SYNC_MAX_PAGES" --delay 3

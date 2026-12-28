@@ -13,6 +13,33 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492722-1",
+      "title": "股市：叶公好龙（2026.12.28）",
+      "publishedAt": "2026-12-28T17:07:08+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492722&idx=1&sn=f3a43c53ba6d9082b1fbb1423ab915c6",
+      "markdownPath": "src/content/articles/2026-12-28-wx-dc354e7c-2247492722-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492722-1/cover.jpg",
+      "assetCount": 5
+    },
+    {
+      "articleId": "wx-dc354e7c-2247492714-1",
+      "title": "股市：谁在顶风作案？（2026.12.25）",
+      "publishedAt": "2026-12-25T17:03:16+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492714&idx=1&sn=e64a04e0097b3d4495ba37c1910f2aef",
+      "markdownPath": "src/content/articles/2026-12-25-wx-dc354e7c-2247492714-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492714-1/cover.jpg",
+      "assetCount": 6
+    },
+    {
+      "articleId": "wx-dc354e7c-2247492704-1",
+      "title": "股市：越冷清，越有惊喜（2026.12.24）",
+      "publishedAt": "2026-12-24T16:41:56+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492704&idx=1&sn=a99a17103a866ba8233ceb706a602637",
+      "markdownPath": "src/content/articles/2026-12-24-wx-dc354e7c-2247492704-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492704-1/cover.jpg",
+      "assetCount": 8
+    },
+    {
       "articleId": "wx-dc354e7c-2247492693-1",
       "title": "股市：疯狂试探底线（2026.12.23）",
       "publishedAt": "2026-12-23T16:41:34+08:00",
@@ -6070,5 +6097,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-23T17:59:48.150619+08:00"
+  "updatedAt": "2026-12-29T03:06:30.859837+08:00"
 }

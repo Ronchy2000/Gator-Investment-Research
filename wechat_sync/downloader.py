@@ -7,7 +7,7 @@ import json
 import mimetypes
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -44,6 +44,7 @@ class ArticleSummary:
     url: str
     cover_url: str
     published_at: datetime
+    download_url: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,17 @@ class WeChatArticleDownloader:
         )
 
     def download(self, summary: ArticleSummary, source_name: str) -> DownloadedArticle:
-        response = self._get(summary.url, referer="https://mp.weixin.qq.com/")
+        try:
+            response = self._get(
+                summary.download_url or summary.url, referer="https://mp.weixin.qq.com/"
+            )
+        except (requests.RequestException, ArticleDownloadError) as error:
+            if not summary.download_url:
+                raise
+            # Requests exceptions can include the full temporary URL.
+            raise ArticleDownloadError(
+                f"微信原文请求失败（{type(error).__name__}）"
+            ) from None
         return self._download_response(summary, source_name, response)
 
     def download_detail(

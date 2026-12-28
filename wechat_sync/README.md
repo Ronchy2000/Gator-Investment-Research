@@ -1,6 +1,6 @@
 # 微信公众号同步器
 
-同步器轮询 RapidAPI 上三套微信公众号数据产品获取文章列表，正文先尝试读取微信原始 DOM；原文受限时再从两套已验证能保持图文顺序的详情接口获取 HTML。随后下载封面与正文图片，生成 Astro 使用的 Markdown 内容。
+同步器优先轮询三套 RapidAPI 产品获取列表，全部失败后才使用可选的 JustOneAPI 付费直连。正文先尝试读取微信原始 DOM，原文受限时再从两套已验证能保持图文顺序的详情接口获取 HTML。随后下载封面与正文图片，生成 Astro 使用的 Markdown 内容。
 
 ## 当前来源
 
@@ -41,6 +41,12 @@ python -m wechat_sync.rapidapi_secrets \
 | [WeChat Data](https://rapidapi.com/masxcn/api/wechat-data) | `POST /weixin/getps` | `POST /weixin/artinfo` | 优先使用已知原始 ID，必要时通过 `/weixin/getinfo` 解析 `biz` |
 | [WeChat Official Accounts Data API](https://rapidapi.com/venturessian/api/wechat-Wei-Xin-Gong-Zhong-Hao-official-accounts-data-api) | `GET /wechat-accounts/user-posts` | 仅提取账号元数据，禁用正文归档 | 微信号、已核实标识、账号搜索、文章元数据 |
 
+### JustOneAPI 官网直连
+
+[历史文章 V1](https://docs.justoneapi.com/en/api/wechat-official-accounts/account-historical-articles-v1) 使用独立令牌，配置见[自动化说明](../AUTOMATION.md#justoneapi-付费兜底)。只有当前公众号的三套 RapidAPI 列表都失败时才启用。返回的 `biz_username` 必须与已知 `gh_` 原始 ID 一致，文章链接的 `__biz` 必须与账号配置一致。直连只用于增量列表，翻页时传回原样的 `next_offset`，受 `--max-pages` 限制。
+
+下载微信原文时使用列表给出的完整链接。归档和重试队列只保留稳定的原文地址，临时链接参数不写入索引。未配置直连令牌时，继续使用原有的 RapidAPI 流程。
+
 ### 账号识别与缓存
 
 配置中的 `wechat_id` 供 SIAN 使用，`wechat_data_wxid` 是以 `gh_` 开头的公众号原始 ID。SIAN 优先使用配置的微信号和上次成功的标识，再尝试原始 ID。失效时重新搜索，按 `biz` 或去掉高亮标签和空白后的名称唯一匹配。同名结果有歧义时不取第一条。
@@ -71,7 +77,7 @@ Headers:
 | Account history V2 | `POST /api/weixin/get-account-history-articles/v2`，表单传 `offset` 和 `ghid`、`url` 二者之一 | `MsgList` 和下一页 `PagingInfo.Offset` | 日常增量候选之一，显式历史回补固定使用 |
 | Article detail V4 | `GET /api/weixin/get-article-detail/v4`，查询参数 `articleUrl` | 标题、公众号、摘要、封面和完整正文 HTML | 将列表中的每篇文章下载为可归档正文 |
 
-Account history V1/V2 是两个历史文章**列表**版本。提供方已将历史文章 V1 标记为过期并要求迁移，且实测返回 `API INVALID`，因此生产代码已完全移除该调用。V2 从空游标读取最新页时负责日常增量，使用持久化游标时负责历史补录。V4 是单篇文章**详情**接口。名称相似的 Convert article link V1 是独立的链接转换工具，仍可使用，但不能列文章或下载正文。
+RapidAPI 的旧 V1 以 `url` 和 `page` 查询，已停用。官网直连 V1 使用 `username` 和 `offset`，两者分页参数不同。V2 从空游标读取最新页时负责日常增量，使用持久化游标时负责历史补录。V4 是单篇文章**详情**接口。名称相似的 Convert article link V1 是独立的链接转换工具，仍可使用，但不能列文章或下载正文。
 
 对应的接口提供方说明：
 
@@ -147,7 +153,7 @@ python -m wechat_sync.sync \
 
 同步器执行以下步骤：
 
-1. 轮询三套 RapidAPI 产品获取最新文章页。
+1. 轮询三套 RapidAPI 产品获取最新文章页，均失败时才尝试已配置的付费列表。
 2. 使用文章 ID、规范化链接和“标题 + 发布日期”与现有索引去重。
 3. 新文章加入 `pendingArticles`，下载失败时保留到下一次。
 4. 优先按微信原始 DOM 归档；原文受限时轮询两套可信详情接口，再从微信 CDN 下载封面和正文图片。
@@ -201,7 +207,7 @@ jq '{
 - HTTP `401`、`403`、`429`。若 V2 的 `429` 同时显示 `pro-remaining <= 0` 和 `requests-remaining > 0`，仅暂停该 Key 的 V2，保留 V4。
 - 业务码 `100`、`302`、`303`、`500`、`600`、`601`、`602`。
 
-HTTP `5xx`、网络超时、连接失败和业务码 `301` 通常是产品或上游故障，与 Key 无关，因此不会把同一失败请求盲目重复到整个 Key 池，而是直接尝试下一套产品。文章列表在三套产品都失败时报告任务错误；正文在微信原文和两套可信详情产品都失败时，除明确下架的文章外均保留 pending。所有请求都会记录产品、端点、Key 序号及 RapidAPI 返回的额度头，但不会打印 Key 内容。
+HTTP `5xx`、网络超时、连接失败和业务码 `301` 通常是产品或上游故障，与 Key 无关，因此不会把同一失败请求盲目重复到整个 Key 池，而是直接尝试下一套产品。所有已配置的列表来源均失败时报告任务错误。正文在微信原文和两套可信详情产品都失败时，除明确下架的文章外均保留 pending。所有请求都会记录产品、端点、Key 序号及 RapidAPI 返回的额度头，但不会打印 Key 内容。
 
 下架记录参与 ID 和链接去重，避免再次被列表加入重试队列。需要重试时，将记录从 `unavailableArticles` 移回 `pendingArticles`；原始链接、标题、日期和封面均已保留。
 
