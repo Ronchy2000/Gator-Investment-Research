@@ -7,6 +7,7 @@ import html as html_module
 import json
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -35,7 +36,33 @@ SIAN_HOST = (
 SIAN_ACCOUNT_SEARCH_PATH = "/wechat-accounts/keyword-search"
 SIAN_HISTORY_PATH = "/wechat-accounts/user-posts"
 SIAN_DETAIL_PATH = "/wechat-accounts/article-detail"
-SWITCHABLE_CODES = {100, 302, 303, 500, 600, 601, 602}
+# RapidAPI's Official Accounts Platform and the direct endpoint can return
+# the same code. Only the direct endpoint can diagnose our paid balance.
+RAPIDAPI_KEY_ERRORS = {
+    100: "Key 无效或未激活",
+    302: "请求过快，稍后重试",
+    303: "当日额度耗尽，等待重置",
+    500: "服务商内部错误",
+    600: "套餐无接口权限",
+    601: "RapidAPI 上游账户余额不足，请核对该产品订阅",
+    602: "RapidAPI 上游令牌达到消费上限",
+}
+JUSTONE_ERRORS = {
+    100: "令牌无效或失效，请更新 JUSTONEAPI_TOKEN",
+    101: "白名单校验失败，请检查来源限制",
+    202: "当前版本不支持请求参数，请核对接口版本",
+    300: "接口不存在或已停用，请核对版本",
+    301: "上游采集失败，稍后重试",
+    302: "请求过快，稍后重试",
+    303: "当日额度耗尽，次日再试",
+    400: "参数错误，请核对公众号 ID 和分页参数",
+    404: "接口或资源不存在，请核对请求地址和公众号 ID",
+    500: "服务商内部错误，稍后重试",
+    503: "服务暂不可用，稍后重试",
+    600: "无接口权限，请检查官网授权",
+    601: "账户余额不足，请给 JustOneAPI 账户充值",
+    602: "令牌消费上限已达到，请检查令牌预算，充值不会提高此上限",
+}
 CURSOR_PREFIX = "rapidapi:"
 ResponseValue = TypeVar("ResponseValue")
 
@@ -49,7 +76,7 @@ class RapidAPIKeyError(RapidAPIError):
 
 
 class HistoryQuotaError(RapidAPIKeyError):
-    """V2 Pro quota is exhausted, but ordinary V4 requests remain available."""
+    """V2 Pro quota is exhausted. Keep V4 eligible for ordinary requests."""
 
 
 class RapidAPINetworkError(RapidAPIError):
@@ -321,6 +348,40 @@ def _is_key_error(message: str) -> bool:
     return any(term in normalized for term in KEY_ERROR_TERMS)
 
 
+def _key_failure_reason(message: str, status: int = 0) -> str:
+    """Classify gateway errors without publishing the upstream response."""
+    text = message.casefold()
+    if "blocked user" in text or "user is blocked" in text:
+        return "账号被服务商限制，请检查账号状态"
+    if "not subscribe" in text or "未订阅" in text:
+        return "未订阅该产品"
+    if "月额度耗尽" in text:
+        return "月额度耗尽，等待重置"
+    if "日额度耗尽" in text:
+        return "当日额度耗尽，等待重置"
+    if re.search(
+        r"(?:exceeded|exhausted|reached) (?:your |the )?(?:monthly |daily )?quota"
+        r"|quota (?:has been |is )?(?:exceeded|exhausted|reached)",
+        text,
+    ):
+        if "monthly" in text:
+            return "月额度耗尽，等待重置"
+        if "daily" in text:
+            return "当日额度耗尽，等待重置"
+        return "套餐额度耗尽，等待重置"
+    if "rate limit" in text or "too many requests" in text or "限流" in text:
+        return "请求限流，稍后重试"
+    if status == 429:
+        return "请求受限，未确认额度耗尽，请检查限速和配额"
+    if status == 401 or any(
+        term in text for term in ("invalid key", "invalid api key", "unauthorized", "鉴权")
+    ):
+        return "认证失败，请检查 Key"
+    if status == 403 or "forbidden" in text or "权限" in text or "无权" in text:
+        return "无接口权限，请检查订阅和套餐"
+    return "调用受限，请核对该产品的 Key、权限和额度"
+
+
 def _validate_payload(
     provider: _Provider, payload: Any, *, article_detail: bool = False
 ) -> None:
@@ -350,8 +411,8 @@ def _validate_payload(
         message = _error_message(payload)
         if code == 301:
             raise RapidAPINetworkError(f"业务错误 {code}: {message}")
-        if code in SWITCHABLE_CODES:
-            raise RapidAPIKeyError(f"业务错误 {code}: {message}")
+        if code in RAPIDAPI_KEY_ERRORS:
+            raise RapidAPIKeyError(f"业务码 {code}，{RAPIDAPI_KEY_ERRORS[code]}")
         raise RapidAPIError(f"业务错误 {code}: {message}")
 
     success = _direct_value(payload, ("ok", "success"))
@@ -362,7 +423,7 @@ def _validate_payload(
     ):
         raise RapidAPIKeyError("当前订阅只返回示例数据")
     if _is_key_error(message):
-        raise RapidAPIKeyError(message)
+        raise RapidAPIKeyError(_key_failure_reason(message))
     if success is False or str(success).strip().lower() == "false":
         raise RapidAPIError(message)
     if code_value is not None:
@@ -842,6 +903,11 @@ class RapidAPIClient:
     ) -> None:
         self._keys = key_pool.keys
         self._justone_token = justone_token
+        self._paid_pause = ""
+        self._paid_calls = 0
+        self._paid_pages = 0
+        self._paid_failures: set[str] = set()
+        self._key_failures: dict[str, Counter[str]] = {}
         self._timeout_seconds = timeout_seconds
         self._session = requests.Session()
         self._session.headers.update(
@@ -893,6 +959,21 @@ class RapidAPIClient:
     @property
     def provider_count(self) -> int:
         return len(self._providers)
+
+    def api_report(self) -> list[str]:
+        """Only counts and locally generated labels go to the Actions report."""
+        paid = f"请求 {self._paid_calls} 次，取得有效列表 {self._paid_pages} 页"
+        if not self._paid_calls:
+            paid = "未调用"
+        if self._paid_failures:
+            paid += "。" + "。".join(sorted(self._paid_failures))
+        lines = [f"JustOneAPI 付费兜底 · {paid}"]
+        for product, reasons in sorted(self._key_failures.items()):
+            details = "；".join(
+                f"{reason}（{count} 个 Key）" for reason, count in reasons.items()
+            )
+            lines.append(f"RapidAPI 免费来源 · {product} · {details}")
+        return lines
 
     def _key_order(self, provider: _Provider) -> list[int]:
         start = self._key_cursor[provider.name]
@@ -981,16 +1062,6 @@ class RapidAPIClient:
                 f"{self.key_count}）：{', '.join(quota_headers)}"
             )
 
-        if path == HISTORY_PATH and response.status_code == 429:
-            try:
-                pro = int(response.headers.get("x-ratelimit-pro-remaining", ""))
-                regular = int(response.headers.get("x-ratelimit-requests-remaining", ""))
-            except ValueError:
-                pass
-            else:
-                if pro <= 0 < regular:
-                    raise HistoryQuotaError("HTTP 429，V2 Pro 额度耗尽")
-
         response_text = (response.text or "").strip()
         # RapidAPI routes can differ by subscription version. A missing
         # endpoint for one SIAN key must not skip the remaining free keys.
@@ -998,18 +1069,25 @@ class RapidAPIClient:
             if f"Endpoint '{path}' does not exist" in response_text:
                 raise RapidAPIKeyError("当前订阅版本缺少该接口")
         if response.status_code in {401, 403, 429}:
-            raise RapidAPIKeyError(
-                f"{provider.label} 返回 HTTP {response.status_code}"
-            )
+            status = response.status_code
+            if status == 429:
+                # Subscription quota is separate from the short rate window.
+                def exhausted(bucket: str) -> bool:
+                    raw = response.headers.get(f"x-ratelimit-{bucket}-remaining", "").strip()
+                    return bool(re.fullmatch(r"-?\d+", raw)) and int(raw) <= 0
+
+                if exhausted("requests"):
+                    raise RapidAPIKeyError("HTTP 429，套餐请求额度耗尽，等待重置")
+                if path == HISTORY_PATH and exhausted("pro"):
+                    raise HistoryQuotaError("HTTP 429，V2 Pro 额度耗尽，等待重置")
+            reason = _key_failure_reason(response_text, status)
+            raise RapidAPIKeyError(f"HTTP {status}，{reason}")
         if 500 <= response.status_code < 600:
             raise RapidAPINetworkError(
                 f"{provider.label} 返回 HTTP {response.status_code}"
             )
         if response.status_code != 200:
-            raise RapidAPIError(
-                f"{provider.label} 返回 HTTP {response.status_code}: "
-                f"{response_text[:300]}"
-            )
+            raise RapidAPIError(f"{provider.label} 返回 HTTP {response.status_code}")
         try:
             payload = response.json()
         except ValueError as error:
@@ -1032,21 +1110,21 @@ class RapidAPIClient:
             key_order = [key for key in key_order if key not in self._exhausted_v2]
         if not key_order:
             raise RapidAPIProviderUnavailable(
-                f"{provider.label} 没有剩余的已订阅 Key"
+                f"{provider.label} 本轮没有可用 Key，见前面的 Key 记录"
             )
 
         last_error: Optional[RapidAPIKeyError] = None
         for key_index in key_order:
             try:
                 result = request(key_index)
-            except HistoryQuotaError as error:
-                last_error = error
-                self._exhausted_v2.add(key_index)
-                self.diagnostics.add("V2 Pro 额度耗尽，保留 V4 普通请求")
-                print(f"RapidAPI Key {key_index + 1} 仅跳过 V2（{error}）")
-                continue
             except RapidAPIKeyError as error:
                 last_error = error
+                counts = self._key_failures.setdefault(provider.label, Counter())
+                counts[str(error)] += 1
+                if isinstance(error, HistoryQuotaError):
+                    self._exhausted_v2.add(key_index)
+                    print(f"RapidAPI {provider.label} Key {key_index + 1} 仅跳过 V2（{error}）")
+                    continue
                 self._blocked_keys[provider.name].add(key_index)
                 print(
                     f"RapidAPI {provider.label} 的 Key {key_index + 1}/"
@@ -1057,7 +1135,7 @@ class RapidAPIClient:
             return result
 
         raise RapidAPIProviderUnavailable(
-            f"{provider.label} 的所有 Key 均未订阅、无权限或额度耗尽"
+            f"{provider.label} 本轮没有可用 Key，详见免费来源汇总"
         ) from last_error
 
     def _with_provider_failover(
@@ -1081,12 +1159,10 @@ class RapidAPIClient:
             except RapidAPIError as error:
                 errors.append(f"{provider.label}: {error}")
                 if capability == "history":
-                    reason = (
-                        "没有可用订阅或额度"
-                        if isinstance(error, RapidAPIProviderUnavailable)
-                        else "列表不可用"
-                    )
-                    self.diagnostics.add(f"{provider.label} {reason}")
+                    if isinstance(error, RapidAPINetworkError):
+                        self.diagnostics.add(f"RapidAPI {provider.label} 网络或上游采集失败，稍后重试")
+                    elif not isinstance(error, RapidAPIProviderUnavailable):
+                        self.diagnostics.add(f"RapidAPI {provider.label} 列表不可用，请检查账号和返回格式")
                 if isinstance(error, RapidAPIArticleUnavailable):
                     unavailable_error = error
                 if provider_name is None:
@@ -1337,17 +1413,38 @@ class RapidAPIClient:
     def _fetch_justone_fallback(
         self, reference: AccountReference, offset: str
     ) -> HistoryPage:
+        if self._paid_pause:
+            raise RapidAPIProviderUnavailable(f"JustOneAPI 已暂停，{self._paid_pause}")
+        if not self._justone_token:
+            reason = "未配置 JUSTONEAPI_TOKEN，请检查仓库 Secret 或本地令牌文件"
+            self._paid_failures.add(reason)
+            raise RapidAPIProviderUnavailable(reason)
         saved = self._verified_ids.get(reference.biz, {})
         ghid = saved.get("wechat-data") or reference.wechat_data_wxid
-        if not self._justone_token or not reference.biz or not re.fullmatch(
-            r"gh_[A-Za-z0-9_-]+", ghid
-        ):
-            raise RapidAPIProviderUnavailable("缺少 JustOneAPI 凭据或公众号原始 ID")
+        if not reference.biz or not re.fullmatch(r"gh_[A-Za-z0-9_-]+", ghid):
+            reason = "缺少可核对的公众号原始 ID 或 biz，请检查账号配置"
+            self._paid_failures.add(reason)
+            raise RapidAPIProviderUnavailable(reason)
 
+        print(f"[{reference.name}] 使用 JustOneAPI 付费兜底查询一页文章")
+        self._paid_calls += 1
+        try:
+            data = self._request_justone(ghid, offset)
+        except RapidAPIError as error:
+            self._paid_failures.add(str(error))
+            raise
+        try:
+            page = _justone_history_page(data, ghid, reference.biz, offset)
+        except (RapidAPIError, ValueError):
+            self._paid_failures.add("接口返回成功，但列表校验失败，请核对公众号 ID 和响应格式")
+            raise
+        self._paid_pages += 1
+        print(f"[{reference.name}] JustOneAPI 付费兜底成功，获取 {len(page.rows)} 篇列表记录")
+        return page
+
+    def _request_justone(self, ghid: str, offset: str) -> Any:
         # Never forward a token to redirects or log the response: it includes
         # requestParams, which may echo credentials.
-        print(f"[{reference.name}] 使用 JustOneAPI 付费兜底查询一页文章")
-        self.diagnostics.add("已调用 JustOneAPI 付费列表兜底")
         try:
             response = self._session.post(
                 JUSTONE_HISTORY_URL,
@@ -1364,19 +1461,28 @@ class RapidAPIClient:
             raise RapidAPINetworkError(
                 f"JustOneAPI 请求失败（{type(error).__name__}）"
             ) from None
-        if response.status_code != 200:
-            raise RapidAPIError(f"JustOneAPI HTTP {response.status_code}")
         try:
             payload = response.json()
         except ValueError:
-            raise RapidAPIError("JustOneAPI 返回了无效 JSON") from None
+            payload = None
         code = _business_code(payload)
+        if code in JUSTONE_ERRORS:
+            reason = f"业务码 {code}，{JUSTONE_ERRORS[code]}"
+            if code in {100, 101, 302, 303, 600, 601, 602}:
+                self._paid_pause = reason
+            raise RapidAPIError(f"JustOneAPI {reason}")
+        if response.status_code != 200:
+            reason = {
+                401: "认证失败，请检查 JUSTONEAPI_TOKEN",
+                403: "请求被拒绝，请检查接口权限和白名单",
+                429: "请求受限，请检查限速和配额",
+            }.get(response.status_code, "请检查服务状态")
+            raise RapidAPIError(f"JustOneAPI HTTP {response.status_code}，{reason}，未确认余额不足")
+        if code is None:
+            raise RapidAPIError("JustOneAPI 未返回有效业务码，请检查服务状态")
         if code != 0:
-            if code in {100, 302, 303, 600, 601, 602}:
-                self._justone_token = ""
-                self.diagnostics.add(f"JustOneAPI 鉴权、限流或额度错误（{code}）")
-            raise RapidAPIError(f"JustOneAPI 业务错误 {code}")
-        return _justone_history_page(payload.get("data"), ghid, reference.biz, offset)
+            raise RapidAPIError(f"JustOneAPI 未知业务码 {code}，请核对接口文档")
+        return payload.get("data")
 
     def fetch_history_page(
         self,
@@ -1408,13 +1514,9 @@ class RapidAPIClient:
         except RapidAPIError:
             # Paid calls stay outside rotation. Only a failed incremental
             # first page may start a new direct V1 pagination chain.
-            if (
-                provider_name
-                or offset
-                or account_reference.history_v2
-                or not self._justone_token
-            ):
+            if provider_name or offset or account_reference.history_v2:
                 raise
+            print(f"[{account_reference.name}] 三套 RapidAPI 免费来源均未取得有效列表")
             return self._fetch_justone_fallback(account_reference, "")
         next_offset = page.next_offset
         if preferred_provider is None:

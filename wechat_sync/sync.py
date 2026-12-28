@@ -55,10 +55,13 @@ class CollectionState:
 
 
 def _write_actions_outputs(
-    succeeded: int, failed: int, failed_accounts: list[str], diagnostics: set[str]
+    succeeded: int, failed: int, failed_accounts: list[str], client: RapidAPIClient
 ) -> None:
     # Expose only validated slugs, counts and local messages to public issues.
-    for diagnostic in sorted(diagnostics):
+    report = client.api_report()
+    for line in report:
+        print(line)
+    for diagnostic in sorted(client.diagnostics):
         print(f"::warning title=公众号同步降级::{diagnostic}")
     output_path = os.environ.get("GITHUB_OUTPUT", "").strip()
     if not output_path:
@@ -68,7 +71,11 @@ def _write_actions_outputs(
         output.write(f"articles_failed={failed}\n")
         output.write(f"accounts_failed={len(failed_accounts)}\n")
         output.write(f"failed_accounts={', '.join(failed_accounts)}\n")
-        output.write(f"diagnostics={' / '.join(sorted(diagnostics))}\n")
+        output.write(f"diagnostics={' / '.join(sorted(client.diagnostics))}\n")
+        output.write("api_report<<END_API_REPORT\n")
+        for line in report:
+            output.write(f"- {line}\n")
+        output.write("END_API_REPORT\n")
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -717,7 +724,7 @@ def synchronize(
         if position < len(accounts):
             time.sleep(delay_seconds)
 
-    _write_actions_outputs(succeeded, failed, failed_accounts, client.diagnostics)
+    _write_actions_outputs(succeeded, failed, failed_accounts, client)
     return succeeded, failed, account_errors
 
 

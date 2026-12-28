@@ -176,6 +176,7 @@ jobs:
           ACCOUNT_FAILURES: ${{ steps.synchronize.outputs.accounts_failed }}
           FAILED_ACCOUNTS: ${{ steps.synchronize.outputs.failed_accounts }}
           DIAGNOSTICS: ${{ steps.synchronize.outputs.diagnostics }}
+          API_REPORT: ${{ steps.synchronize.outputs.api_report }}
         shell: bash
         run: |
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
@@ -190,7 +191,7 @@ jobs:
           elif [[ "$PUBLISH" == failure ]]; then
             message="同步结果提交或推送失败，请检查分支更新和写入权限。"
           elif [[ "$SYNC" == failure && -n "$SYNCED" ]]; then
-            message="同步未完成。账号失败请检查列表权限、配额和公众号标识。文章失败会保留在重试队列中。"
+            message="同步未完成。请查看下方接口结果。正文或图片下载失败的文章会保留到下次重试。"
           elif [[ "$JOB_STATUS" != success || "$SYNC" != success || "$ACCOUNT_FAILURES" != 0 || "$ARTICLE_FAILURES" != 0 ]]; then
             message="工作流未正常完成，请检查首个报错步骤。"
           else
@@ -208,8 +209,14 @@ jobs:
             if [[ -n "$FAILED_ACCOUNTS" ]]; then
               echo "- 失败账号为 $FAILED_ACCOUNTS。"
             fi
+            if [[ -n "$API_REPORT" ]]; then
+              echo
+              echo "### 接口调用与处理建议"
+              echo
+              printf '%s\n' "$API_REPORT"
+            fi
             if [[ -n "$DIAGNOSTICS" ]]; then
-              echo "- 运行期间出现降级。$DIAGNOSTICS"
+              echo "- 其他情况。$DIAGNOSTICS"
             fi
             echo
             echo "[查看本次运行]($run_url)"
