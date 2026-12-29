@@ -24,6 +24,15 @@
   ],
   "articles": [
     {
+      "articleId": "wx-7a94aab6-2247484899-1",
+      "title": "12.29说点不同观点！",
+      "publishedAt": "2026-12-29T08:52:13+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzY5MDM0NDQ1OQ%3D%3D&mid=2247484899&idx=1&sn=64e92a1845afc24bd08b15eb283e162c",
+      "markdownPath": "src/content/articles/2026-12-29-wx-7a94aab6-2247484899-1.md",
+      "cover": "/article-assets/wx-7a94aab6-2247484899-1/cover.jpg",
+      "assetCount": 4
+    },
+    {
       "articleId": "wx-7a94aab6-2247484885-1",
       "title": "12.28战斗3.0要开始了吗？",
       "publishedAt": "2026-12-28T08:28:00+08:00",
@@ -1396,5 +1405,5 @@
     "biz": "MzY5MDM0NDQ1OQ==",
     "wechat-data": "gh_ec31fe27b630"
   },
-  "updatedAt": "2026-12-29T03:06:38.180299+08:00"
+  "updatedAt": "2026-12-29T13:18:16.573547+08:00"
 }
