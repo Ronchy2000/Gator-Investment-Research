@@ -17,10 +17,12 @@ from zoneinfo import ZoneInfo
 
 from .client import (
     AccountReference,
+    PaidLookupDeferred,
     RapidAPIArticleUnavailable,
     RapidAPIClient,
     RapidAPIError,
     load_api_key_pool,
+    load_getone_key,
     load_justone_token,
 )
 from .downloader import ArticleSummary, WeChatArticleDownloader
@@ -71,6 +73,7 @@ def _write_actions_outputs(
         output.write(f"articles_failed={failed}\n")
         output.write(f"accounts_failed={len(failed_accounts)}\n")
         output.write(f"failed_accounts={', '.join(failed_accounts)}\n")
+        output.write(f"deferred_accounts={', '.join(client.deferred_accounts)}\n")
         output.write(f"diagnostics={' / '.join(sorted(client.diagnostics))}\n")
         output.write("api_report<<END_API_REPORT\n")
         for line in report:
@@ -265,6 +268,7 @@ def _account_reference(
     known_urls: frozenset[str] = frozenset(),
     *,
     history_v2: bool = False,
+    allow_paid: bool = True,
 ) -> AccountReference:
     # The archive is newest first. Only use published articles from this biz,
     # never pending downloads or removed posts, to look up account metadata.
@@ -291,6 +295,7 @@ def _account_reference(
         recent_urls=tuple(recent),
         history_v2=history_v2,
         known_urls=known_urls,
+        allow_paid=allow_paid,
     )
 
 
@@ -446,6 +451,7 @@ def _synchronize_account(
     max_pages: int,
     delay_seconds: float,
     history_v2: bool,
+    allow_paid: bool = True,
 ) -> tuple[int, int, str]:
     index_path = INDEX_ROOT / f"{account.slug}.json"
     index = _load_json(index_path)
@@ -537,7 +543,7 @@ def _synchronize_account(
                 client=client,
                 account=account,
                 reference=_account_reference(
-                    account, existing_entries, frozenset(indexed_urls)
+                    account, existing_entries, frozenset(indexed_urls), allow_paid=allow_paid
                 ),
                 indexed_ids=indexed_ids,
                 indexed_urls=indexed_urls,
@@ -550,7 +556,10 @@ def _synchronize_account(
             )
         except RapidAPIError as error:
             # A list outage must not starve previously discovered articles.
-            list_error = str(error)
+            if isinstance(error, PaidLookupDeferred):
+                client.deferred_accounts.append(account.slug)
+            else:
+                list_error = str(error)
             print(f"[{account.name}] 列表失败，保留断点并处理重试队列: {error}")
             collection = CollectionState(
                 [], backfill_complete, backfill_next_page, backfill_offset
@@ -686,15 +695,27 @@ def synchronize(
     history_v2: bool,
 ) -> tuple[int, int, list[str]]:
     accounts = _load_accounts(selected_slugs)
+    paid_account = (
+        os.environ.get("WECHAT_PAID_ACCOUNT", "").strip()
+        or os.environ.get("JUSTONEAPI_SCHEDULED_ACCOUNT", "").strip()
+    )
+    if paid_account and not history_v2:
+        if not any(account.slug == paid_account for account in accounts):
+            raise ValueError("定时任务的付费公众号不在同步列表中，请检查工作流配置")
+        # Give the scheduled account first use of any remaining free quota.
+        accounts.sort(key=lambda account: account.slug != paid_account)
     key_pool = load_api_key_pool()
-    justone_token = "" if history_v2 else load_justone_token()
-    client = RapidAPIClient(key_pool, justone_token=justone_token)
+    client = RapidAPIClient(
+        key_pool,
+        getone_key="" if history_v2 else load_getone_key(),
+        justone_token="" if history_v2 else load_justone_token(),
+    )
     print(
         f"已加载 {client.key_count} 个 RapidAPI Key、{client.provider_count} 套产品，"
         "按产品和 Key 分别轮换并自动故障转移"
     )
-    if justone_token:
-        print("JustOneAPI 已配置，仅在全部 RapidAPI 增量列表来源失败后调用")
+    if not history_v2:
+        print("增量首屏按 RapidAPI → GetOneAPI V2 → JustOneAPI V1 查询，取得有效列表即停止")
     downloader = WeChatArticleDownloader()
     succeeded = 0
     failed = 0
@@ -711,6 +732,7 @@ def synchronize(
                 max_pages=max_pages,
                 delay_seconds=delay_seconds,
                 history_v2=history_v2,
+                allow_paid=not paid_account or account.slug == paid_account,
             )
         except (OSError, ValueError, RapidAPIError) as error:
             list_error = str(error) or type(error).__name__

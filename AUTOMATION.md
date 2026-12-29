@@ -1,6 +1,6 @@
 # GitHub Actions 自动同步与统计备份
 
-两个公众号分别查询文章列表，优先用 RapidAPI 的免费额度。仅当三套产品都拿不到有效列表，才调用 JustOneAPI 官网的付费历史文章 V1。正文从微信原文下载，原文受限时再尝试两套 RapidAPI 详情接口。
+两个公众号先用 RapidAPI 的免费额度查询文章列表。三套产品都拿不到有效列表时，定时任务仅为本轮指定的公众号调用 GetOneAPI V2，仍然失败才调用 JustOneAPI V1。正文从微信原文下载，原文受限时再尝试两套 RapidAPI 详情接口。
 
 ## 当前生产基线
 
@@ -8,7 +8,7 @@
 - 工作流：`.github/workflows/wechat-sync.yml`。
 - 日常列表优先用 RapidAPI，JustOneAPI 直连只作最后兜底。显式历史回补固定使用 RapidAPI Official Accounts Platform V2。
 - 公众号：“获得信息差”和“像鳄鱼一样思考”。
-- 仓库 Secret 包括必需的 `RAPIDAPI_KEYS`（兼容 `RAPIDAPI_KEY`）和可选的 `JUSTONEAPI_TOKEN`，两者分别配置。
+- 仓库必须配置 `RAPIDAPI_KEYS`（兼容 `RAPIDAPI_KEY`）。付费列表单独配置 `GETONEAPI_KEY` 和 `JUSTONEAPI_TOKEN`，缺少哪个就跳过哪个。
 - 调度：每天配置 `23:30 UTC`、`03:17 UTC`（北京时间次日 `07:30`、当日 `11:17`），用于抵消 GitHub 调度延迟，目标实际启动窗口约为北京时间 `09:00`、`16:15–17:00`；也可手动运行。
 - 部署：Action 只提交完整文章；EdgeOne Pages 监听 `master` 并发布 `dist/`。
 
@@ -22,7 +22,8 @@ RAPIDAPI_KEYS
   -> 分别查询两个公众号的最新文章页
   -> Key 未订阅当前产品、限流或额度耗尽时仅跳过该组合
   -> 产品上游失败时自动切换另一套产品
-  -> 仅在三套列表均失败时，用 JUSTONEAPI_TOKEN 请求官网 V1
+  -> 三套列表均失败且本轮允许付费时，用 GETONEAPI_KEY 请求 GetOneAPI V2
+  -> 仍未取得有效列表时，用 JUSTONEAPI_TOKEN 请求 JustOneAPI V1
   -> 与已归档文章按 ID、链接及“标题 + 日期”去重
   -> 优先读取微信原文，失败时轮询两套可信正文详情接口
   -> 下载并本地化封面和正文图片
@@ -52,17 +53,48 @@ Official Accounts Platform 中几个名称相近的端点用途不同：
 | `/api/weixin/get-account-history-articles/v2` | `POST`，表单传 `offset` 和 `ghid`、`url` 二者之一 | 日常优先传公众号原始 ID，首页游标留空 | 日常轮询候选之一，本地历史补录沿用原有链接和游标 |
 | `/api/weixin/get-article-detail/v4` | `GET`，查询参数 `articleUrl` | 返回标题、公众号、摘要和完整正文 HTML | 微信原文受限时的可信正文候选之一 |
 
-### JustOneAPI 付费兜底
+### 付费列表
 
-[官网历史文章 V1](https://docs.justoneapi.com/en/api/wechat-official-accounts/account-historical-articles-v1) 使用 `username` 和 `offset`。它与上表 RapidAPI 的旧 V1 使用不同的认证方式和参数。日常任务默认每个公众号最多查询一页。手动调高 `max_pages` 时，额外的直连分页也可能产生费用。正常的定时任务每天两次、两个公众号，若免费列表全部失败，最多会发起 4 次直连请求。每次运行重新尝试免费来源。
+[GetOneAPI V2](https://doc.getoneapi.com/473206277e0) 使用 Bearer 密钥，POST JSON 传入 `username`、`offset`、`page_size=10` 和 `raw=true`。取原始数据可以拿到微信原文完整链接和实际发送时间。请求失败、凭据不可用或首屏数据无法通过校验时再尝试 [JustOneAPI V1](https://docs.justoneapi.com/en/api/wechat-official-accounts/account-historical-articles-v1)。后者使用独立的表单令牌。两者都核对公众号原始 ID 和文章的 `__biz`。一旦取得有效列表，即使文章全部入库也停止切换。翻页只用原服务，不跨平台传游标。
 
-本地优先读取环境变量 `JUSTONEAPI_TOKEN`，其次读取项目内的 `data/wechat/justoneapi-token`（单行纯文本、文件权限 `600`、Git 忽略）。GitHub Actions 只向文章同步步骤提供同名 Secret。更新时从仓库根目录执行：
+两轮都检查两个号的免费来源。工作流按触发规则设置 `WECHAT_PAID_ACCOUNT`，优先查本轮最可能发文的号。即使 GitHub 延迟启动，两个时段也不会重复指定同一个号。
+
+| 触发规则（UTC） | 免费列表失败后允许付费的号 | 2026-10-01 至 12-28 的归档发文时间（北京时间） |
+| --- | --- | --- |
+| `30 23 * * *` | 获得信息差 | 59 篇，07:37 至 09:44 |
+| `17 3 * * *` | 像鳄鱼一样思考 | 58 篇，15:25 至 17:07 |
+
+另一账号的免费查询失败时，日志会标明延后检查，已有待下载文章仍会重试。延后本身不触发失败，也不会关闭旧告警。若任务早于发文或遇到临时加发，可能到下一轮或次日才入库。手动运行和本地默认允许两个号各自兜底，增加 `max_pages` 或重跑会增加费用。调整 cron 时同步更新工作流中的账号映射。
+
+#### 费用估算
+
+按 2026-12-29 的 GetOneAPI 账户实扣和 JustOneAPI 账户价格表估算，费用为 GetOneAPI 成功次数 × 0.15 元 + JustOneAPI 成功次数 × 0.30 元。两家成功码不同，分别是 [GetOneAPI 的 `200`](https://doc.getoneapi.com/7319273m0) 和 [JustOneAPI 的 `0`](https://docs.justoneapi.com/zh/usage)。接口成功但列表校验未通过时仍可能扣款。若此时再用另一家补查，两笔都要计算。超时等未确认费用另列，实际扣款以各平台账单为准。
+
+按 30 天、每天两轮、每轮允许一个号付费查一页计算，下表假设每次补查仅一家计费，不含手动重跑和翻页。
+
+| 60 次允许补查的时段中，免费来源已覆盖 | 需补查 | 全由 GetOneAPI 完成 | 全由 JustOneAPI 完成 |
+| --- | --- | --- | --- |
+| 60 次 | 0 次 | 0 元 | 0 元 |
+| 50 次 | 10 次 | 1.50 元 | 3 元 |
+| 20 次 | 40 次 | 6 元 | 12 元 |
+| 0 次 | 60 次 | 9 元 | 18 元 |
+
+2026-11-29 至 12-28 的 59 次定时任务共有 118 次账号检查，99 次由免费来源完成。缺口集中在 [12 月 24 日首轮](https://github.com/Ronchy2000/Gator-Investment-Research/actions/runs/51501496079)至 [12 月 28 日第二轮](https://github.com/Ronchy2000/Gator-Investment-Research/actions/runs/52285616703)。按新时段规则回算，这 10 轮最多有 10 次需要付费补查。若均由 GetOneAPI 完成，约需 1.50 元。
+
+12 月 28 日第二轮加载了 22 个 Key。Official Accounts Platform 有 20 个返回 HTTP 401，另 2 个没有剩余 Pro 额度。WeChat Data 有剩余额度的 Key 也返回 HTTP 403。若次月仅两个 Key 能用 V2，每个 Key 有 10 次 Pro 额度，且都用在允许付费的时段，其余免费产品始终不可用，则还有 40 次需要补查。
+
+[V3](https://docs.justoneapi.com/zh/api/wechat-official-accounts/account-historical-articles-v3) 的标价为每次 0.15 元。2026-12-29 两个公众号各有 3 次请求返回业务码 `301`，均未取得真实列表，暂不用于定时同步。
+
+#### 本地与 GitHub 配置
+
+本地先读取同名环境变量，再读取项目内的单行凭据文件。文件权限为 `600`，由 Git 忽略。GitHub Actions 只向文章同步步骤提供两项付费凭据。从项目根目录更新对应的 Secret 即可。
 
 ```bash
+gh secret set GETONEAPI_KEY --repo Ronchy2000/Gator-Investment-Research < data/wechat/getoneapi-key
 gh secret set JUSTONEAPI_TOKEN --repo Ronchy2000/Gator-Investment-Research < data/wechat/justoneapi-token
 ```
 
-删除仓库中的 `JUSTONEAPI_TOKEN` 可关闭云端付费兜底。本地则移除该文件并清除同名环境变量。不要把直连令牌放入 RapidAPI Key 池。工作流摘要会标明是否尝试过直连，实际扣费以[官网后台](https://dashboard.justoneapi.com/zh/dashboard/free-trial)为准。
+删除对应 Secret 可在云端停用该平台。本地则移除相应文件并清除环境变量。不要把付费凭据放入 RapidAPI Key 池。
 
 ## 1. 准备 RapidAPI Key
 
@@ -187,7 +219,7 @@ RapidAPI 负责记录每个账号的实际剩余额度。遇到以下情况会�
 
 ## 6. 历史补录
 
-日常定时任务轮询三套产品检查最新 `1` 页，上午和下午行为一致。增量请求总是从各产品的第一页读取，不会覆盖 V2 历史补录断点。
+日常定时任务轮询三套产品检查最新 `1` 页，付费兜底按发文时段分配。增量请求总是从各产品的第一页读取，不会覆盖 V2 历史补录断点。
 
 历史补录必须在本地显式使用 V2：
 
@@ -219,7 +251,7 @@ jq '{
 
 ## 7. 常见故障
 
-先看 Actions 摘要或失败 Issue 中的「接口调用与处理建议」。免费来源按产品列出失败原因和受影响的 Key 数量。JustOneAPI 单独列出请求次数、通过校验的列表页数和失败原因。显示「未调用」时，本轮没有向官网发起付费请求。请求次数不能用来推算扣费金额。
+先看 Actions 摘要或失败 Issue 中的「接口调用与处理建议」。免费来源按产品列出有效页数、失败原因和受影响的 Key 数量。两家付费服务分别列出请求次数、业务成功次数、有效页数和估算费用。显示「未调用」时，本轮没有请求该平台。标价调整后更新 `wechat_sync/client.py` 中以分为单位的 `GETONE_V2_PRICE_FEN` 或 `JUSTONE_V1_PRICE_FEN`。
 
 | 日志 | 原因 | 处理 |
 | --- | --- | --- |
@@ -232,11 +264,16 @@ jq '{
 | SIAN 搜索未能唯一匹配公众号 | 缺少明确的账号匹配 | 自动从同一公众号的近期归档核实标识。持续失败时核对 `accounts.json` 的 `biz` 和微信号，无需每天更换文章链接 |
 | 列表缺少可核对的链接或归属冲突 | 账号标识失效或服务返回异常 | 检查最近的 `verifiedAccountIds` 与原文链接，保留已有归档，禁止按同名结果强制入库 |
 | RapidAPI 旧版列表 V1 的业务码 300 `API INVALID` | 调用了已弃用端点 | RapidAPI 使用 V2，官网直连使用独立的 V1 |
+| GetOneAPI 业务码 301 | 账户余额不足 | 给 GetOneAPI 账户充值 |
+| GetOneAPI 业务码 302 | 当前 Key 额度不足 | 调整该密钥的额度或更换密钥 |
+| GetOneAPI 业务码 401 / 403 | 密钥不可用或账户已停用 | 分别检查 `GETONEAPI_KEY` 和账户状态 |
+| GetOneAPI 业务码 0 / 404 / 429 | 请求失败、接口不可用或限速 | 检查接口状态，当前首屏自动改用 JustOneAPI |
 | JustOneAPI 付费兜底，业务码 601 | 官网账户余额不足 | 给 JustOneAPI 账户充值 |
 | JustOneAPI 付费兜底，业务码 602 | 当前令牌达到消费上限 | 检查令牌预算。充值不会提高令牌上限 |
 | JustOneAPI 付费兜底，业务码 100 / 101 / 600 | 令牌失效、白名单限制或接口权限不足 | 分别检查 `JUSTONEAPI_TOKEN`、白名单和接口授权 |
 | RapidAPI 免费来源，业务码 601 或 602 | RapidAPI 上游账户或令牌受限 | 检查该产品订阅，无法据此判断 JustOneAPI 官网账户余额 |
-| 业务码 301 / HTTP 5xx / 网络超时 | 某套产品上游临时采集失败 | 不盲目轮询全部 Key；自动尝试下一套产品 |
+| RapidAPI 或 JustOneAPI 业务码 301 | 上游采集失败 | 稍后再试，不能据此判断账户余额 |
+| HTTP 5xx / 网络超时 | 服务临时故障，扣款结果可能未知 | 查看对应平台账单，避免立即重复付费请求 |
 | 连续多页未遇到已入库文章 | 两次同步之间新增量超过检查范围 | 临时提高 `max_pages`，让 V2 游标继续查到已入库文章 |
 | 文章详情缺少必要字段 | 当前详情产品暂未采集到完整 HTML | 自动尝试下一套可信详情产品；都失败则等待重试 |
 | WeChat Data 详情业务码 `1004` 且明确提示内容违规或被发布者删除 | 单篇文章已下架 | 仍尝试其他可信详情产品；无法恢复时保留到 `unavailableArticles`，停止自动重试，不计为任务失败 |

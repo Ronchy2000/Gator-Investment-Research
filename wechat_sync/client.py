@@ -1,4 +1,4 @@
-"""WeChat sources with RapidAPI rotation and an optional paid list fallback."""
+"""WeChat sources with RapidAPI rotation and ordered paid list fallbacks."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import os
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence, TypeVar
@@ -19,9 +19,15 @@ import requests
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEY_FILE = PROJECT_ROOT / "data" / "wechat" / "rapidapi-keys.json"
+GETONE_KEY_FILE = DEFAULT_KEY_FILE.with_name("getoneapi-key")
+GETONE_HISTORY_URL = "https://api.getoneapi.com/api/wechat-mp-v2/fetch_mp_article_list"
+GETONE_CURSOR_PREFIX = "getoneapi:v2:"
 JUSTONE_TOKEN_FILE = DEFAULT_KEY_FILE.with_name("justoneapi-token")
 JUSTONE_HISTORY_URL = "https://api.justoneapi.com/api/weixin/get-account-history-articles/v1"
 JUSTONE_CURSOR_PREFIX = "justoneapi:v1:"
+# Fen per successful response as of 2026-12-29. Reporting only.
+GETONE_V2_PRICE_FEN = 15
+JUSTONE_V1_PRICE_FEN = 30
 DEFAULT_API_HOST = "weixin-wechat-official-accounts-platform.p.rapidapi.com"
 DEFAULT_API_URL = f"https://{DEFAULT_API_HOST}"
 HISTORY_PATH = "/api/weixin/get-account-history-articles/v2"
@@ -46,6 +52,15 @@ RAPIDAPI_KEY_ERRORS = {
     600: "套餐无接口权限",
     601: "RapidAPI 上游账户余额不足，请核对该产品订阅",
     602: "RapidAPI 上游令牌达到消费上限",
+}
+GETONE_ERRORS = {
+    0: "请求失败，请检查参数或稍后重试",
+    301: "账户余额不足，请给 GetOneAPI 账户充值",
+    302: "当前 Key 额度不足，请调整 GetOneAPI 密钥额度或更换 Key",
+    401: "密钥无效或已停用，请检查 GETONEAPI_KEY",
+    403: "账户已停用，请联系 GetOneAPI 支持",
+    404: "接口不存在或暂不可用，请检查接口状态",
+    429: "请求限速，稍后重试",
 }
 JUSTONE_ERRORS = {
     100: "令牌无效或失效，请更新 JUSTONEAPI_TOKEN",
@@ -87,6 +102,10 @@ class RapidAPIProviderUnavailable(RapidAPIError):
     """A product lacks a usable key or required account identifier."""
 
 
+class PaidLookupDeferred(RapidAPIError):
+    """Free sources failed outside this account's paid schedule."""
+
+
 class RapidAPIArticleUnavailable(RapidAPIError):
     """An article-detail provider explicitly reports removal or blocking."""
 
@@ -110,6 +129,7 @@ class AccountReference:
     recent_urls: tuple[str, ...] = ()
     history_v2: bool = False
     known_urls: frozenset[str] = frozenset()
+    allow_paid: bool = True
 
 
 @dataclass(frozen=True)
@@ -117,6 +137,41 @@ class HistoryPage:
     rows: list[dict[str, Any]]
     next_offset: str
     is_end: bool
+
+
+@dataclass
+class _PaidSource:
+    """Per-run state. A quota failure on one service never blocks the other."""
+
+    label: str
+    secret_name: str
+    credential: str = field(repr=False)
+    cursor_prefix: str
+    success_code: int
+    price_fen: int
+    errors: dict[int, str]
+    pause_codes: frozenset[int]
+    prefer_send_time: bool = False
+    pause: str = ""
+    calls: int = 0
+    successes: int = 0
+    unknown: int = 0
+    pages: int = 0
+    failures: set[str] = field(default_factory=set)
+
+    def report(self) -> str:
+        summary = "未调用"
+        if self.calls:
+            cost = self.successes * self.price_fen / 100
+            summary = (
+                f"请求 {self.calls} 次，业务码 {self.success_code} 共 {self.successes} 次，"
+                f"有效列表 {self.pages} 页，估算 {cost:.2f} 元（未抵扣试用额度）"
+            )
+            if self.unknown:
+                summary += f"。另有 {self.unknown} 次未确认计费结果，请查后台账单"
+        if self.failures:
+            summary += "。" + "。".join(sorted(self.failures))
+        return f"{self.label} · {summary}"
 
 
 @dataclass(frozen=True)
@@ -273,16 +328,25 @@ def load_api_key_pool(path: Path = DEFAULT_KEY_FILE) -> APIKeyPool:
         raise RapidAPIKeyError(f"无法读取本地 RapidAPI Key 池: {error}") from error
 
 
-def load_justone_token() -> str:
-    """Keep the paid token separate from the RapidAPI key pool."""
-    token = os.environ.get("JUSTONEAPI_TOKEN", "").strip()
-    if token or not JUSTONE_TOKEN_FILE.exists():
+def _load_paid_credential(name: str, path: Path) -> str:
+    token = os.environ.get(name, "").strip()
+    if token:
         return token
     try:
-        return JUSTONE_TOKEN_FILE.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeError):
-        print("无法读取本地 JustOneAPI 凭据，本次仅使用 RapidAPI")
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
         return ""
+    except (OSError, UnicodeError):
+        print(f"无法读取本地 {name} 凭据，本次跳过该来源")
+        return ""
+
+
+def load_getone_key() -> str:
+    return _load_paid_credential("GETONEAPI_KEY", GETONE_KEY_FILE)
+
+
+def load_justone_token() -> str:
+    return _load_paid_credential("JUSTONEAPI_TOKEN", JUSTONE_TOKEN_FILE)
 
 
 def _field_name(value: Any) -> str:
@@ -539,30 +603,37 @@ def _extract_history_page(payload: Any) -> HistoryPage:
     return HistoryPage(rows=rows, next_offset=next_offset, is_end=is_end)
 
 
-def _justone_history_page(data: Any, ghid: str, biz: str, offset: str) -> HistoryPage:
-    """Parse the direct V1 contract, separate from RapidAPI's V2 paging."""
+def _paid_history_page(
+    data: Any, ghid: str, biz: str, offset: str, source: _PaidSource
+) -> HistoryPage:
+    """GetOneAPI raw messages and JustOneAPI V1 share this WeChat structure."""
     if not isinstance(data, dict) or data.get("biz_username") != ghid:
-        raise RapidAPIError("JustOneAPI 返回的公众号原始 ID 不符")
+        raise RapidAPIError("返回的公众号原始 ID 不符")
     messages = data.get("articles")
     if not isinstance(messages, list) or (not messages and not offset):
-        raise RapidAPIError("JustOneAPI 未返回有效的文章列表")
+        raise RapidAPIError("未返回有效的文章列表")
 
     rows = []
     for message in messages:
         if not isinstance(message, dict):
-            raise RapidAPIError("JustOneAPI 文章记录格式错误")
+            raise RapidAPIError("文章记录格式错误")
         base = message.get("baseInfo")
         app = message.get("appMsg")
         published = base.get("dateTime") if isinstance(base, dict) else None
         details = app.get("detailInfo") if isinstance(app, dict) else None
         if not isinstance(details, list) or not details:
-            raise RapidAPIError("JustOneAPI 文章分组缺少详情")
+            raise RapidAPIError("文章分组缺少详情")
         for item in details:
             if not isinstance(item, dict):
-                raise RapidAPIError("JustOneAPI 文章详情格式错误")
-            timestamp = published or item.get("sendTime")
-            if not re.fullmatch(r"[1-9]\d{9}", _text(timestamp)):
-                raise RapidAPIError("JustOneAPI 缺少有效发布时间")
+                raise RapidAPIError("文章详情格式错误")
+            # GetOneAPI's base time can precede publication by several minutes.
+            sent = item.get("sendTime")
+            times = (sent, published) if source.prefer_send_time else (published, sent)
+            timestamp = next(
+                (t for t in times if re.fullmatch(r"[1-9]\d{9}", _text(t))), None
+            )
+            if timestamp is None:
+                raise RapidAPIError("缺少有效发布时间")
             # Keep the signed WeChat URL in memory only. Published URLs and
             # retry records use the stable four-parameter article identity.
             download_url = html_module.unescape(_https_url(item.get("contentUrl")))
@@ -577,7 +648,7 @@ def _justone_history_page(data: Any, ghid: str, biz: str, offset: str) -> Histor
                 or not query["mid"][0].isdigit()
                 or not query["idx"][0].isdigit()
             ):
-                raise RapidAPIError("JustOneAPI 文章链接无效或与目标公众号不符")
+                raise RapidAPIError("文章链接无效或与目标公众号不符")
             url = _canonical_article_url(download_url)
             rows.append(
                 {
@@ -593,10 +664,10 @@ def _justone_history_page(data: Any, ghid: str, biz: str, offset: str) -> Histor
     cursor = _text(data.get("next_offset"))
     end = _boolean_value(data.get("is_end"))
     if (end is False and not cursor) or (cursor and cursor == offset):
-        raise RapidAPIError("JustOneAPI 分页游标缺失或重复")
+        raise RapidAPIError("分页游标缺失或重复")
     return HistoryPage(
         rows=rows,
-        next_offset=JUSTONE_CURSOR_PREFIX + cursor if cursor and not end else "",
+        next_offset=source.cursor_prefix + cursor if cursor and not end else "",
         is_end=end is True or not cursor,
     )
 
@@ -899,14 +970,35 @@ class RapidAPIClient:
         timeout_seconds: int = 120,
         api_url: str = DEFAULT_API_URL,
         *,
+        getone_key: str = "",
         justone_token: str = "",
     ) -> None:
         self._keys = key_pool.keys
-        self._justone_token = justone_token
-        self._paid_pause = ""
-        self._paid_calls = 0
-        self._paid_pages = 0
-        self._paid_failures: set[str] = set()
+        self._getone = _PaidSource(
+            label="GetOneAPI V2",
+            secret_name="GETONEAPI_KEY",
+            credential=getone_key,
+            cursor_prefix=GETONE_CURSOR_PREFIX,
+            success_code=200,
+            price_fen=GETONE_V2_PRICE_FEN,
+            errors=GETONE_ERRORS,
+            pause_codes=frozenset({301, 302, 401, 403, 404, 429}),
+            prefer_send_time=True,
+        )
+        self._justone = _PaidSource(
+            label="JustOneAPI V1",
+            secret_name="JUSTONEAPI_TOKEN",
+            credential=justone_token,
+            cursor_prefix=JUSTONE_CURSOR_PREFIX,
+            success_code=0,
+            price_fen=JUSTONE_V1_PRICE_FEN,
+            errors=JUSTONE_ERRORS,
+            pause_codes=frozenset({100, 101, 302, 303, 600, 601, 602}),
+        )
+        self._paid_sources = (self._getone, self._justone)
+        self.deferred_accounts: list[str] = []
+        self._free_pages: Counter[str] = Counter()
+        # Track free product/key failures separately from direct account balances.
         self._key_failures: dict[str, Counter[str]] = {}
         self._timeout_seconds = timeout_seconds
         self._session = requests.Session()
@@ -962,12 +1054,17 @@ class RapidAPIClient:
 
     def api_report(self) -> list[str]:
         """Only counts and locally generated labels go to the Actions report."""
-        paid = f"请求 {self._paid_calls} 次，取得有效列表 {self._paid_pages} 页"
-        if not self._paid_calls:
-            paid = "未调用"
-        if self._paid_failures:
-            paid += "。" + "。".join(sorted(self._paid_failures))
-        lines = [f"JustOneAPI 付费兜底 · {paid}"]
+        free = f"RapidAPI 免费来源共取得 {sum(self._free_pages.values())} 页有效列表"
+        if self._free_pages:
+            free += "（" + "，".join(
+                f"{product} {count} 页" for product, count in self._free_pages.items()
+            ) + "）"
+        lines = [free]
+        lines.extend(source.report() for source in self._paid_sources)
+        if self.deferred_accounts:
+            lines.append(
+                f"免费列表不可用，等待下一轮检查（本轮不付费） {'、'.join(self.deferred_accounts)}"
+            )
         for product, reasons in sorted(self._key_failures.items()):
             details = "；".join(
                 f"{reason}（{count} 个 Key）" for reason, count in reasons.items()
@@ -1410,78 +1507,92 @@ class RapidAPIClient:
             )
         return _extract_generic_history_page(payload, provider, cursor)
 
-    def _fetch_justone_fallback(
-        self, reference: AccountReference, offset: str
+    def _fetch_paid_page(
+        self, source: _PaidSource, reference: AccountReference, offset: str
     ) -> HistoryPage:
-        if self._paid_pause:
-            raise RapidAPIProviderUnavailable(f"JustOneAPI 已暂停，{self._paid_pause}")
-        if not self._justone_token:
-            reason = "未配置 JUSTONEAPI_TOKEN，请检查仓库 Secret 或本地令牌文件"
-            self._paid_failures.add(reason)
-            raise RapidAPIProviderUnavailable(reason)
+        if not reference.allow_paid:
+            raise PaidLookupDeferred("非本号的付费时段，本轮只处理待重试文章")
+        if source.pause:
+            raise RapidAPIProviderUnavailable(f"{source.label} 已暂停，{source.pause}")
+        if not source.credential:
+            reason = f"未配置 {source.secret_name}，请检查仓库 Secret 或本地凭据"
+            source.failures.add(reason)
+            raise RapidAPIProviderUnavailable(f"{source.label} {reason}")
         saved = self._verified_ids.get(reference.biz, {})
         ghid = saved.get("wechat-data") or reference.wechat_data_wxid
         if not reference.biz or not re.fullmatch(r"gh_[A-Za-z0-9_-]+", ghid):
             reason = "缺少可核对的公众号原始 ID 或 biz，请检查账号配置"
-            self._paid_failures.add(reason)
-            raise RapidAPIProviderUnavailable(reason)
+            source.failures.add(reason)
+            raise RapidAPIProviderUnavailable(f"{source.label} {reason}")
 
-        print(f"[{reference.name}] 使用 JustOneAPI 付费兜底查询一页文章")
-        self._paid_calls += 1
+        print(f"[{reference.name}] 使用 {source.label} 查询一页文章")
+        source.calls += 1
         try:
-            data = self._request_justone(ghid, offset)
-        except RapidAPIError as error:
-            self._paid_failures.add(str(error))
-            raise
-        try:
-            page = _justone_history_page(data, ghid, reference.biz, offset)
-        except (RapidAPIError, ValueError):
-            self._paid_failures.add("接口返回成功，但列表校验失败，请核对公众号 ID 和响应格式")
-            raise
-        self._paid_pages += 1
-        print(f"[{reference.name}] JustOneAPI 付费兜底成功，获取 {len(page.rows)} 篇列表记录")
+            data = self._request_paid(source, ghid, offset)
+            page = _paid_history_page(data, ghid, reference.biz, offset, source)
+        except (RapidAPIError, ValueError) as error:
+            # URL parsing errors can include untrusted input. Only report local labels.
+            reason = str(error) if isinstance(error, RapidAPIError) else "文章链接解析失败"
+            source.failures.add(reason)
+            raise RapidAPIError(f"{source.label} {reason}") from None
+        source.pages += 1
+        print(f"[{reference.name}] {source.label} 获取 {len(page.rows)} 篇列表记录")
         return page
 
-    def _request_justone(self, ghid: str, offset: str) -> Any:
-        # Never forward a token to redirects or log the response: it includes
-        # requestParams, which may echo credentials.
+    def _request_paid(self, source: _PaidSource, ghid: str, offset: str) -> Any:
+        # Scope credentials to one request. No redirects, retries or raw response logs.
         try:
-            response = self._session.post(
-                JUSTONE_HISTORY_URL,
-                data={
-                    "token": self._justone_token,
-                    "username": ghid,
-                    "itemShowType": "ARTICLE",
-                    "offset": offset,
-                },
-                allow_redirects=False,
-                timeout=self._timeout_seconds,
-            )
+            if source is self._getone:
+                response = self._session.post(
+                    GETONE_HISTORY_URL,
+                    headers={"Authorization": f"Bearer {source.credential}"},
+                    json={"username": ghid, "page_size": 10, "offset": offset, "raw": True},
+                    allow_redirects=False,
+                    timeout=self._timeout_seconds,
+                )
+            else:
+                response = self._session.post(
+                    JUSTONE_HISTORY_URL,
+                    data={
+                        "token": source.credential,
+                        "username": ghid,
+                        "itemShowType": "ARTICLE",
+                        "offset": offset,
+                    },
+                    allow_redirects=False,
+                    timeout=self._timeout_seconds,
+                )
         except requests.RequestException as error:
-            raise RapidAPINetworkError(
-                f"JustOneAPI 请求失败（{type(error).__name__}）"
-            ) from None
+            source.unknown += 1
+            raise RapidAPINetworkError(f"请求失败（{type(error).__name__}）") from None
         try:
             payload = response.json()
         except ValueError:
             payload = None
-        code = _business_code(payload)
-        if code in JUSTONE_ERRORS:
-            reason = f"业务码 {code}，{JUSTONE_ERRORS[code]}"
-            if code in {100, 101, 302, 303, 600, 601, 602}:
-                self._paid_pause = reason
-            raise RapidAPIError(f"JustOneAPI {reason}")
+        # Do not interpret false or a fractional code as a billable success.
+        raw_code = payload.get("code") if isinstance(payload, dict) else None
+        code = int(raw_code) if re.fullmatch(r"[0-9]{1,6}", _text(raw_code)) else None
+        # A successful business code can be billed even if validation fails later.
+        if code == source.success_code:
+            source.successes += 1
+        elif code is None:
+            source.unknown += 1
+        if code in source.errors:
+            reason = f"业务码 {code}，{source.errors[code]}"
+            if code in source.pause_codes:
+                source.pause = reason
+            raise RapidAPIError(reason)
         if response.status_code != 200:
             reason = {
-                401: "认证失败，请检查 JUSTONEAPI_TOKEN",
+                401: f"认证失败，请检查 {source.secret_name}",
                 403: "请求被拒绝，请检查接口权限和白名单",
                 429: "请求受限，请检查限速和配额",
             }.get(response.status_code, "请检查服务状态")
-            raise RapidAPIError(f"JustOneAPI HTTP {response.status_code}，{reason}，未确认余额不足")
+            raise RapidAPIError(f"HTTP {response.status_code}，{reason}，未确认余额不足")
         if code is None:
-            raise RapidAPIError("JustOneAPI 未返回有效业务码，请检查服务状态")
-        if code != 0:
-            raise RapidAPIError(f"JustOneAPI 未知业务码 {code}，请核对接口文档")
+            raise RapidAPIError("未返回有效业务码，请检查服务状态")
+        if code != source.success_code:
+            raise RapidAPIError(f"未知业务码 {code}，请核对接口文档")
         return payload.get("data")
 
     def fetch_history_page(
@@ -1496,11 +1607,13 @@ class RapidAPIClient:
             if isinstance(reference, AccountReference)
             else AccountReference(name="", article_url=reference)
         )
-        if offset.startswith(JUSTONE_CURSOR_PREFIX):
-            cursor = offset.removeprefix(JUSTONE_CURSOR_PREFIX)
-            if preferred_provider or account_reference.history_v2 or not cursor:
-                raise RapidAPIError("JustOneAPI 游标不能用于其他来源")
-            return self._fetch_justone_fallback(account_reference, cursor)
+        for source in self._paid_sources:
+            if offset.startswith(source.cursor_prefix):
+                cursor = offset.removeprefix(source.cursor_prefix)
+                if preferred_provider or account_reference.history_v2 or not cursor:
+                    raise RapidAPIError(f"{source.label} 游标不能用于其他来源")
+                # Subsequent pages must stay on the source that issued the cursor.
+                return self._fetch_paid_page(source, account_reference, cursor)
         cursor_provider, provider_cursor = _decode_cursor(offset)
         provider_name = preferred_provider or cursor_provider
         try:
@@ -1512,20 +1625,30 @@ class RapidAPIClient:
                 provider_name=provider_name,
             )
         except RapidAPIError:
-            # Paid calls stay outside rotation. Only a failed incremental
-            # first page may start a new direct V1 pagination chain.
             if provider_name or offset or account_reference.history_v2:
                 raise
             print(f"[{account_reference.name}] 三套 RapidAPI 免费来源均未取得有效列表")
-            return self._fetch_justone_fallback(account_reference, "")
-        next_offset = page.next_offset
-        if preferred_provider is None:
-            next_offset = _encode_cursor(provider.name, next_offset)
-        return HistoryPage(
-            rows=page.rows,
-            next_offset=next_offset,
-            is_end=page.is_end,
-        )
+        else:
+            self._free_pages[provider.label] += 1
+            next_offset = page.next_offset
+            if preferred_provider is None:
+                next_offset = _encode_cursor(provider.name, next_offset)
+            return HistoryPage(
+                rows=page.rows,
+                next_offset=next_offset,
+                is_end=page.is_end,
+            )
+
+        failures = []
+        for source in self._paid_sources:
+            try:
+                return self._fetch_paid_page(source, account_reference, "")
+            except PaidLookupDeferred:
+                raise
+            except RapidAPIError as error:
+                print(f"[{account_reference.name}] {error}")
+                failures.append(str(error))
+        raise RapidAPIError("付费补查失败，" + "。".join(failures))
 
     def _fetch_detail_from_provider(
         self,

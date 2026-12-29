@@ -71,17 +71,27 @@ jobs:
         if: steps.credentials.outcome == 'success'
         continue-on-error: true
         env:
+          GETONEAPI_KEY: ${{ secrets.GETONEAPI_KEY }}
           JUSTONEAPI_TOKEN: ${{ secrets.JUSTONEAPI_TOKEN }}
+          SYNC_CRON: ${{ github.event.schedule }}
         shell: bash
         run: |
+          # Match the trigger, not runner time. A delayed run keeps its slot.
+          case "$SYNC_CRON" in
+            '30 23 * * *') export WECHAT_PAID_ACCOUNT=huode-xinxicha ;;
+            '17 3 * * *') export WECHAT_PAID_ACCOUNT=like-a-gator ;;
+            '') ;;  # Manual runs allow both accounts to fall back.
+            *) echo "::error::未知定时规则，请先指定付费兜底的公众号。"; exit 1 ;;
+          esac
           echo "同步模式：三套 RapidAPI 产品轮询增量"
           {
             echo "## 文章列表同步策略"
             echo
             echo "- 日常增量轮询三套微信公众号产品；未订阅的 Key × 产品组合会被自动隔离。"
-            if [[ -n "$JUSTONEAPI_TOKEN" ]]; then
-              echo "- 三套 RapidAPI 均无法获取有效列表时才调用 JustOneAPI 付费列表。"
-            fi
+            echo "- 三套 RapidAPI 均未取得有效列表时，先查 GetOneAPI V2，再由 JustOneAPI V1 兜底。取得有效列表即停止切换。"
+            echo "- 本轮允许付费补查的公众号为 ${WECHAT_PAID_ACCOUNT:-全部（手动运行）}。"
+            [[ -n "$GETONEAPI_KEY" ]] || echo "- 未配置 GETONEAPI_KEY，本轮跳过 GetOneAPI。"
+            [[ -n "$JUSTONEAPI_TOKEN" ]] || echo "- 未配置 JUSTONEAPI_TOKEN，本轮跳过 JustOneAPI。"
             echo "- 显式历史回补仍固定使用 Official Accounts Platform V2，保护已有 offset 断点。"
           } >> "$GITHUB_STEP_SUMMARY"
           python -u -m wechat_sync.sync --max-pages "$SYNC_MAX_PAGES" --delay 3
@@ -175,6 +185,7 @@ jobs:
           ARTICLE_FAILURES: ${{ steps.synchronize.outputs.articles_failed }}
           ACCOUNT_FAILURES: ${{ steps.synchronize.outputs.accounts_failed }}
           FAILED_ACCOUNTS: ${{ steps.synchronize.outputs.failed_accounts }}
+          DEFERRED_ACCOUNTS: ${{ steps.synchronize.outputs.deferred_accounts }}
           DIAGNOSTICS: ${{ steps.synchronize.outputs.diagnostics }}
           API_REPORT: ${{ steps.synchronize.outputs.api_report }}
         shell: bash
@@ -194,6 +205,9 @@ jobs:
             message="同步未完成。请查看下方接口结果。正文或图片下载失败的文章会保留到下次重试。"
           elif [[ "$JOB_STATUS" != success || "$SYNC" != success || "$ACCOUNT_FAILURES" != 0 || "$ARTICLE_FAILURES" != 0 ]]; then
             message="工作流未正常完成，请检查首个报错步骤。"
+          elif [[ -n "$DEFERRED_ACCOUNTS" ]]; then
+            message="本轮已完成。$DEFERRED_ACCOUNTS 的免费列表不可用，按付费时段安排延后检查。"
+            status=0
           else
             message="所有配置的公众号已完成同步。"
             status=0
@@ -222,6 +236,11 @@ jobs:
             echo "[查看本次运行]($run_url)"
           } > "$report"
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
+
+          # A deferred account cannot confirm recovery of a previous failure.
+          if [[ "$status" == 0 && -n "$DEFERRED_ACCOUNTS" ]]; then
+            exit 0
+          fi
 
           # Manage only this workflow's bot issue, never a similarly named user report.
           if ! number="$(gh issue list --state open --search "$title in:title" \

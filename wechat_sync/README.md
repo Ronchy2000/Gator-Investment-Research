@@ -1,6 +1,6 @@
 # 微信公众号同步器
 
-同步器优先轮询三套 RapidAPI 产品获取列表，全部失败后才使用可选的 JustOneAPI 付费直连。正文先尝试读取微信原始 DOM，原文受限时再从两套已验证能保持图文顺序的详情接口获取 HTML。随后下载封面与正文图片，生成 Astro 使用的 Markdown 内容。
+同步器先用三套 RapidAPI 产品查文章列表，全部失败后依次尝试 GetOneAPI V2 和 JustOneAPI V1。正文优先读取微信原文，受限时再从两套 RapidAPI 详情接口获取 HTML。随后下载封面与正文图片，生成 Astro 使用的 Markdown 内容。
 
 ## 当前来源
 
@@ -41,13 +41,17 @@ python -m wechat_sync.rapidapi_secrets \
 | [WeChat Data](https://rapidapi.com/masxcn/api/wechat-data) | `POST /weixin/getps` | `POST /weixin/artinfo` | 优先使用已知原始 ID，必要时通过 `/weixin/getinfo` 解析 `biz` |
 | [WeChat Official Accounts Data API](https://rapidapi.com/venturessian/api/wechat-Wei-Xin-Gong-Zhong-Hao-official-accounts-data-api) | `GET /wechat-accounts/user-posts` | 仅提取账号元数据，禁用正文归档 | 微信号、已核实标识、账号搜索、文章元数据 |
 
-### JustOneAPI 官网直连
+### 付费列表
 
-[历史文章 V1](https://docs.justoneapi.com/en/api/wechat-official-accounts/account-historical-articles-v1) 使用独立令牌，配置见[自动化说明](../AUTOMATION.md#justoneapi-付费兜底)。只有当前公众号的三套 RapidAPI 列表都失败时才启用。返回的 `biz_username` 必须与已知 `gh_` 原始 ID 一致，文章链接的 `__biz` 必须与账号配置一致。直连只用于增量列表，翻页时传回原样的 `next_offset`，受 `--max-pages` 限制。
+免费首屏都失败后，先用 `GETONEAPI_KEY` 请求 [GetOneAPI V2](https://doc.getoneapi.com/473206277e0) 原始列表。未配置、请求失败或列表校验失败时，再用 `JUSTONEAPI_TOKEN` 请求 [JustOneAPI V1](https://docs.justoneapi.com/en/api/wechat-official-accounts/account-historical-articles-v1)。有效列表中没有新文章也会停止切换。
 
-下载微信原文时使用列表给出的完整链接。归档和重试队列只保留稳定的原文地址，临时链接参数不写入索引。未配置直连令牌时，继续使用原有的 RapidAPI 流程。
+定时运行时，早间仅允许「获得信息差」付费，下午仅允许「像鳄鱼一样思考」付费。另一账号仍查询免费来源并重试已有文章。手动运行默认允许两个账号分别兜底。配置与预算见[自动化说明](../AUTOMATION.md#付费列表)。
 
-Actions 摘要会单独列出付费直连的请求次数和有效页数。根据 [JustOneAPI 业务码](https://docs.justoneapi.com/zh/usage)，官网返回 `601` 时需要充值，`602` 时请检查令牌消费上限。两种情况都会暂停本轮后续直连，其他公众号仍先查免费来源。RapidAPI 返回的同名错误只影响对应产品。
+返回的 `biz_username` 必须与已知 `gh_` 原始 ID 一致，文章链接的 `__biz` 必须与账号配置一致。直连只用于增量列表，翻页时传回原样的 `next_offset`，受 `--max-pages` 限制。
+
+下载微信原文时使用列表给出的完整链接。归档和重试队列只保留稳定的原文地址，临时链接参数不写入索引。GetOneAPI 原始列表优先取 `sendTime` 作为实际发文时间。翻页沿用返回游标的服务，防止跨平台错页。
+
+Actions 摘要分别列出各平台的调用结果和预估费用。[GetOneAPI](https://doc.getoneapi.com/7319273m0) 的余额不足和 Key 额度不足分别为 `301`、`302`。[JustOneAPI](https://docs.justoneapi.com/zh/usage) 的余额不足和令牌上限分别为 `601`、`602`。这些错误只暂停本轮对应平台的请求。
 
 ### 账号识别与缓存
 
