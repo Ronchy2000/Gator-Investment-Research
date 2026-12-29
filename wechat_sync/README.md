@@ -1,6 +1,6 @@
 # 微信公众号同步器
 
-同步器先用三套 RapidAPI 产品查文章列表，全部失败后依次尝试 GetOneAPI V2 和 JustOneAPI V1。正文优先读取微信原文，受限时再从两套 RapidAPI 详情接口获取 HTML。随后下载封面与正文图片，生成 Astro 使用的 Markdown 内容。
+同步器先用三套 RapidAPI 产品查文章列表，全部失败后依次尝试 Apify、GetOneAPI V2 和 JustOneAPI V1。正文优先读取微信原文，受限时再从两套 RapidAPI 详情接口获取 HTML。随后下载封面与正文图片，生成 Astro 使用的 Markdown 内容。
 
 ## 当前来源
 
@@ -40,6 +40,12 @@ python -m wechat_sync.rapidapi_secrets \
 | [Weixin/Wechat Official Accounts Platform](https://rapidapi.com/dataapiman/api/weixin-wechat-official-accounts-platform) | `POST /api/weixin/get-account-history-articles/v2` | `GET /api/weixin/get-article-detail/v4` | 优先使用原始 ID，也支持该账号的公开文章链接 |
 | [WeChat Data](https://rapidapi.com/masxcn/api/wechat-data) | `POST /weixin/getps` | `POST /weixin/artinfo` | 优先使用已知原始 ID，必要时通过 `/weixin/getinfo` 解析 `biz` |
 | [WeChat Official Accounts Data API](https://rapidapi.com/venturessian/api/wechat-Wei-Xin-Gong-Zhong-Hao-official-accounts-data-api) | `GET /wechat-accounts/user-posts` | 仅提取账号元数据，禁用正文归档 | 微信号、已核实标识、账号搜索、文章元数据 |
+
+### Apify
+
+通过 `APIFY_TOKEN` 或本地 `data/wechat/apify-token` 启用。只对 RapidAPI 首屏失败的公众号依次查询 ToolzerHub、AgentFlow、SocialDataX、DataXAPI。每次只传一个已核实的 `gh_` ID，核对文章链接的 `__biz`、`mid`、`idx`、`sn` 和临时签名 `chksm`。签名只用于当次下载，微信原文可提供更准确的发文时间。
+
+供应商返回最近若干条，列表需覆盖至少一条本地已知记录。没有重叠、缺少可核实的归档或供应商试用受限时，继续尝试其他来源。Apify 不处理历史断点。详见[用量限制与配置](../AUTOMATION.md#apify)。
 
 ### 付费列表
 
@@ -159,7 +165,7 @@ python -m wechat_sync.sync \
 
 同步器执行以下步骤：
 
-1. 轮询三套 RapidAPI 产品获取最新文章页，均失败时才尝试已配置的付费列表。
+1. 轮询三套 RapidAPI 产品获取最新文章页，均失败时尝试 Apify，最后按时段补查付费列表。
 2. 使用文章 ID、规范化链接和“标题 + 发布日期”与现有索引去重。
 3. 新文章加入 `pendingArticles`，下载失败时保留到下一次。
 4. 优先按微信原始 DOM 归档；原文受限时轮询两套可信详情接口，再从微信 CDN 下载封面和正文图片。

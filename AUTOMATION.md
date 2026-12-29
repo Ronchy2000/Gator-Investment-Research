@@ -1,6 +1,6 @@
 # GitHub Actions 自动同步与统计备份
 
-两个公众号先用 RapidAPI 的免费额度查询文章列表。三套产品都拿不到有效列表时，定时任务仅为本轮指定的公众号调用 GetOneAPI V2，仍然失败才调用 JustOneAPI V1。正文从微信原文下载，原文受限时再尝试两套 RapidAPI 详情接口。
+两个公众号分别查询文章列表，先用 RapidAPI，三套产品都失败后再查 Apify。仍未取得有效列表时，定时任务仅为本轮指定的公众号调用 GetOneAPI V2，最后尝试 JustOneAPI V1。正文从微信原文下载，原文受限时再尝试两套 RapidAPI 详情接口。
 
 ## 当前生产基线
 
@@ -8,7 +8,7 @@
 - 工作流：`.github/workflows/wechat-sync.yml`。
 - 日常列表优先用 RapidAPI，JustOneAPI 直连只作最后兜底。显式历史回补固定使用 RapidAPI Official Accounts Platform V2。
 - 公众号：“获得信息差”和“像鳄鱼一样思考”。
-- 仓库必须配置 `RAPIDAPI_KEYS`（兼容 `RAPIDAPI_KEY`）。付费列表单独配置 `GETONEAPI_KEY` 和 `JUSTONEAPI_TOKEN`，缺少哪个就跳过哪个。
+- 仓库必须配置 `RAPIDAPI_KEYS`（兼容 `RAPIDAPI_KEY`）。`APIFY_TOKEN`、`GETONEAPI_KEY` 和 `JUSTONEAPI_TOKEN` 分别配置，缺少哪个就跳过哪个。
 - 调度：每天配置 `23:30 UTC`、`03:17 UTC`（北京时间次日 `07:30`、当日 `11:17`），用于抵消 GitHub 调度延迟，目标实际启动窗口约为北京时间 `09:00`、`16:15–17:00`；也可手动运行。
 - 部署：Action 只提交完整文章；EdgeOne Pages 监听 `master` 并发布 `dist/`。
 
@@ -22,7 +22,8 @@ RAPIDAPI_KEYS
   -> 分别查询两个公众号的最新文章页
   -> Key 未订阅当前产品、限流或额度耗尽时仅跳过该组合
   -> 产品上游失败时自动切换另一套产品
-  -> 三套列表均失败且本轮允许付费时，用 GETONEAPI_KEY 请求 GetOneAPI V2
+  -> 三套列表均失败时，在 Apify 月预算内依次尝试四家供应商
+  -> 仍未取得有效列表且本轮允许付费时，用 GETONEAPI_KEY 请求 GetOneAPI V2
   -> 仍未取得有效列表时，用 JUSTONEAPI_TOKEN 请求 JustOneAPI V1
   -> 与已归档文章按 ID、链接及“标题 + 日期”去重
   -> 优先读取微信原文，失败时轮询两套可信正文详情接口
@@ -52,6 +53,23 @@ Official Accounts Platform 中几个名称相近的端点用途不同：
 | `/api/weixin/get-account-history-articles/v1` | `POST`，查询参数 `url`、`page` | 旧版历史文章列表 | 提供方已明确标记过期，生产代码不再调用 |
 | `/api/weixin/get-account-history-articles/v2` | `POST`，表单传 `offset` 和 `ghid`、`url` 二者之一 | 日常优先传公众号原始 ID，首页游标留空 | 日常轮询候选之一，本地历史补录沿用原有链接和游标 |
 | `/api/weixin/get-article-detail/v4` | `GET`，查询参数 `articleUrl` | 返回标题、公众号、摘要和完整正文 HTML | 微信原文受限时的可信正文候选之一 |
+
+### Apify
+
+两轮都可以使用 Apify。每次只查 RapidAPI 首屏失败的那个号，供应商依次尝试，拿到可用列表即停止。只取新文章列表，关闭阅读量、全文等附加项。原文和插图通过返回的微信链接直接下载。
+
+| 按调用顺序排列 | 每号最多取 | 取满时估算（美元） | 单次上限（美元） |
+| --- | ---: | ---: | ---: |
+| [ToolzerHub](https://apify.com/toolzerhub/wechat-official-account-articles-scraper) | 3 篇 | 0.01205 | 0.013 |
+| [AgentFlow](https://apify.com/agentflow/wechat-mp-scraper) | 5 篇 | 0.02000 | 0.021 |
+| [SocialDataX](https://apify.com/socialdatax/socialdatax-wechat-mp-data-api) | 5 篇 | 0.02500 | 0.026 |
+| [DataXAPI](https://apify.com/dataxapi/wechat-official-account-articles) | 10 篇 | 0.04005 | 0.041 |
+
+按 2026-12-29 账户价格估算，假设每天两轮、每轮两个号都要查 ToolzerHub 且各取满 3 篇，30 天约用 1.446 美元。其他供应商、其他任务或手动重跑也会占用同一账户的[每月额度](https://apify.com/pricing)。各供应商还可能有单独的免费试用限制。
+
+每次[启动任务](https://docs.apify.com/api/v2/actors-runs-post)前读取[账户用量](https://docs.apify.com/api/v2/users-me-limits-get)，按平台月上限与 5 美元中较小者控制预算。本轮已启动的任务按单次上限预留。查询不到额度或预算不足时跳过，避免盲目消费。任务带 `maxTotalChargeUsd`，超时不重复提交。平台账单可能延迟，其他并行任务也会消费额度，最终以平台结算为准。
+
+列表中的公众号原始 ID 和微信链接必须一致，并且至少有一篇能与本地已知文章匹配。连续多天未同步时，小列表可能没有覆盖旧文章，此时会继续尝试其他来源。不要将 Apify 结果条数视为历史末页。
 
 ### 付费列表
 
@@ -87,9 +105,10 @@ Official Accounts Platform 中几个名称相近的端点用途不同：
 
 #### 本地与 GitHub 配置
 
-本地先读取同名环境变量，再读取项目内的单行凭据文件。文件权限为 `600`，由 Git 忽略。GitHub Actions 只向文章同步步骤提供两项付费凭据。从项目根目录更新对应的 Secret 即可。
+本地先读取同名环境变量，再读取项目内的单行凭据文件。文件权限为 `600`，由 Git 忽略。GitHub Actions 只向文章同步步骤提供这三项凭据。从项目根目录更新对应的 Secret 即可。
 
 ```bash
+gh secret set APIFY_TOKEN --repo Ronchy2000/Gator-Investment-Research < data/wechat/apify-token
 gh secret set GETONEAPI_KEY --repo Ronchy2000/Gator-Investment-Research < data/wechat/getoneapi-key
 gh secret set JUSTONEAPI_TOKEN --repo Ronchy2000/Gator-Investment-Research < data/wechat/justoneapi-token
 ```
@@ -264,6 +283,9 @@ jq '{
 | SIAN 搜索未能唯一匹配公众号 | 缺少明确的账号匹配 | 自动从同一公众号的近期归档核实标识。持续失败时核对 `accounts.json` 的 `biz` 和微信号，无需每天更换文章链接 |
 | 列表缺少可核对的链接或归属冲突 | 账号标识失效或服务返回异常 | 检查最近的 `verifiedAccountIds` 与原文链接，保留已有归档，禁止按同名结果强制入库 |
 | RapidAPI 旧版列表 V1 的业务码 300 `API INVALID` | 调用了已弃用端点 | RapidAPI 使用 V2，官网直连使用独立的 V1 |
+| Apify 月预算不足 | 剩余额度无法覆盖本次上限 | 查看 Apify 月用量，等待重置 |
+| Apify 无法确认剩余额度 | 平台、网络或权限问题 | 核对 `APIFY_TOKEN` 及读取用户用量的权限 |
+| Apify 空列表或试用限制 | 供应商无数据或试用受限 | 查看对应 Actor 运行记录，系统继续尝试下一家 |
 | GetOneAPI 业务码 301 | 账户余额不足 | 给 GetOneAPI 账户充值 |
 | GetOneAPI 业务码 302 | 当前 Key 额度不足 | 调整该密钥的额度或更换密钥 |
 | GetOneAPI 业务码 401 / 403 | 密钥不可用或账户已停用 | 分别检查 `GETONEAPI_KEY` 和账户状态 |

@@ -5,10 +5,10 @@
 ## 数据流
 
 ```text
-GitHub Secrets: RAPIDAPI_KEYS + 可选 GETONEAPI_KEY、JUSTONEAPI_TOKEN
+GitHub Secrets: RAPIDAPI_KEYS + 可选 APIFY_TOKEN、GETONEAPI_KEY、JUSTONEAPI_TOKEN
       |
       v
-三套 RapidAPI → 允许付费时先查 GetOneAPI V2 → 最后查 JustOneAPI V1
+三套 RapidAPI → Apify 四家供应商 → 允许付费时先查 GetOneAPI V2 → 最后查 JustOneAPI V1
       |
       v
 wechat_sync/sync.py
@@ -49,7 +49,7 @@ EdgeOne Pages / dist
 
 `wechat_sync/client.py` 通过 RapidAPI 轮询 Official Accounts Platform、WeChat Data 和 SIAN WeChat Data。`wechat_sync/sync.py` 读取 `wechat_sync/accounts.json` 和已提交的 `wechat_sync/indexes/*.json`：
 
-1. 两个公众号分别轮询三套 RapidAPI 产品。首屏均不可用时，按顺序尝试 GetOneAPI V2 和 JustOneAPI V1。任一来源返回有效列表即停止切换。定时任务早间只为「获得信息差」付费，下午只为「像鳄鱼一样思考」付费。手动同步允许两个号分别兜底。两家直连服务的凭据、计费、暂停状态和分页游标各自独立。
+1. 两个公众号分别轮询三套 RapidAPI 产品。首屏均不可用时，`wechat_sync/apify.py` 按 [Apify 预算和优先级](AUTOMATION.md#apify) 逐号补查。仍未取得有效列表时，才按顺序尝试 GetOneAPI V2 和 JustOneAPI V1。定时任务的两家付费直连早间仅查「获得信息差」，下午仅查「像鳄鱼一样思考」。手动运行允许两号分别兜底。
 2. 每个公众号独立保存最早收录日期、分页断点、完成索引和失败队列。按 `biz` 核实的原始 ID 和可用的 SIAN 标识存入 `verifiedAccountIds`，后续优先复用，详见[账号识别与缓存](wechat_sync/README.md#账号识别与缓存)。
 3. 同时使用文章 ID、规范化原文链接以及“标题 + 发布日期”去重，兼容旧版短链接和 RapidAPI 长链接。
 4. 日常游标编码产品名，避免混用 cursor/page/offset；本地历史模式固定通过 V2 从 `PagingInfo.Offset` 断点继续。

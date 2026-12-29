@@ -7,7 +7,7 @@ import json
 import mimetypes
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -236,6 +236,11 @@ class WeChatArticleDownloader:
             raise ArticleDownloadError(
                 f"正文节点不存在，微信返回页面标题：{page_title or '未知'}"
             )
+        # Some account lists expose draft creation time instead of publication.
+        if summary.download_url:
+            published = self._published_at(response.text)
+            if published is not None:
+                summary = replace(summary, published_at=published)
         return self._archive_content(
             summary=summary,
             source_name=source_name,

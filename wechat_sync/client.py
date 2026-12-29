@@ -1,4 +1,4 @@
-"""WeChat sources with RapidAPI rotation and ordered paid list fallbacks."""
+"""WeChat sources with RapidAPI rotation, Apify and paid list fallbacks."""
 
 from __future__ import annotations
 
@@ -16,9 +16,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import requests
 
+from .apify import ApifyHistory
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEY_FILE = PROJECT_ROOT / "data" / "wechat" / "rapidapi-keys.json"
+APIFY_TOKEN_FILE = DEFAULT_KEY_FILE.with_name("apify-token")
 GETONE_KEY_FILE = DEFAULT_KEY_FILE.with_name("getoneapi-key")
 GETONE_HISTORY_URL = "https://api.getoneapi.com/api/wechat-mp-v2/fetch_mp_article_list"
 GETONE_CURSOR_PREFIX = "getoneapi:v2:"
@@ -328,7 +331,7 @@ def load_api_key_pool(path: Path = DEFAULT_KEY_FILE) -> APIKeyPool:
         raise RapidAPIKeyError(f"无法读取本地 RapidAPI Key 池: {error}") from error
 
 
-def _load_paid_credential(name: str, path: Path) -> str:
+def _load_credential(name: str, path: Path) -> str:
     token = os.environ.get(name, "").strip()
     if token:
         return token
@@ -341,12 +344,16 @@ def _load_paid_credential(name: str, path: Path) -> str:
         return ""
 
 
+def load_apify_token() -> str:
+    return _load_credential("APIFY_TOKEN", APIFY_TOKEN_FILE)
+
+
 def load_getone_key() -> str:
-    return _load_paid_credential("GETONEAPI_KEY", GETONE_KEY_FILE)
+    return _load_credential("GETONEAPI_KEY", GETONE_KEY_FILE)
 
 
 def load_justone_token() -> str:
-    return _load_paid_credential("JUSTONEAPI_TOKEN", JUSTONE_TOKEN_FILE)
+    return _load_credential("JUSTONEAPI_TOKEN", JUSTONE_TOKEN_FILE)
 
 
 def _field_name(value: Any) -> str:
@@ -970,10 +977,12 @@ class RapidAPIClient:
         timeout_seconds: int = 120,
         api_url: str = DEFAULT_API_URL,
         *,
+        apify_token: str = "",
         getone_key: str = "",
         justone_token: str = "",
     ) -> None:
         self._keys = key_pool.keys
+        self._apify = ApifyHistory(apify_token)
         self._getone = _PaidSource(
             label="GetOneAPI V2",
             secret_name="GETONEAPI_KEY",
@@ -1059,7 +1068,7 @@ class RapidAPIClient:
             free += "（" + "，".join(
                 f"{product} {count} 页" for product, count in self._free_pages.items()
             ) + "）"
-        lines = [free]
+        lines = [free, *(self._apify.report or ["Apify 未调用"])]
         lines.extend(source.report() for source in self._paid_sources)
         if self.deferred_accounts:
             lines.append(
@@ -1638,6 +1647,19 @@ class RapidAPIClient:
                 next_offset=next_offset,
                 is_end=page.is_end,
             )
+
+        saved = self._verified_ids.get(account_reference.biz, {})
+        ghid = saved.get("wechat-data") or account_reference.wechat_data_wxid
+        rows = self._apify.fetch(
+            account_reference.name, ghid, account_reference.biz, account_reference.known_urls
+        )
+        if rows:
+            for row in rows:
+                row["url"] = _canonical_article_url(row["downloadUrl"])
+                row["id"] = _stable_article_id(row["url"], {})
+                row["coverUrl"] = _https_url(row["coverUrl"])
+            # Apify accepts a window only when it overlaps the local archive.
+            return HistoryPage(rows=rows, next_offset="", is_end=True)
 
         failures = []
         for source in self._paid_sources:

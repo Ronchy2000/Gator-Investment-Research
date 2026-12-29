@@ -22,6 +22,7 @@ from .client import (
     RapidAPIClient,
     RapidAPIError,
     load_api_key_pool,
+    load_apify_token,
     load_getone_key,
     load_justone_token,
 )
@@ -707,6 +708,7 @@ def synchronize(
     key_pool = load_api_key_pool()
     client = RapidAPIClient(
         key_pool,
+        apify_token="" if history_v2 else load_apify_token(),
         getone_key="" if history_v2 else load_getone_key(),
         justone_token="" if history_v2 else load_justone_token(),
     )
@@ -715,7 +717,7 @@ def synchronize(
         "按产品和 Key 分别轮换并自动故障转移"
     )
     if not history_v2:
-        print("增量首屏按 RapidAPI → GetOneAPI V2 → JustOneAPI V1 查询，取得有效列表即停止")
+        print("增量首屏按 RapidAPI → Apify → GetOneAPI V2 → JustOneAPI V1 查询")
     downloader = WeChatArticleDownloader()
     succeeded = 0
     failed = 0

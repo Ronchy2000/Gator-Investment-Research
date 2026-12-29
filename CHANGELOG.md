@@ -1,5 +1,11 @@
 # 🐊 鳄鱼派投资研报 - 更新日志
 
+## 2026-12-29 - 接入 Apify 公众号列表
+
+- 三套 RapidAPI 均未取得有效首屏时，依次尝试 ToolzerHub、AgentFlow、SocialDataX 和 DataXAPI，再按原时段使用两家付费直连。
+- 逐号核对原始 ID、原文链接和归档重叠。原文可读时，优先采用页面发文时间。
+- 每次启动前查询 Apify 月用量，并限制单次任务费用。Actions 摘要分别列出供应商、有效记录数、估算用量和切换原因。
+
 ## 2026-12-29 - 公众号同步增加 GetOneAPI 和 JustOneAPI
 
 - 每个公众号先尝试三套 RapidAPI 来源，全部失败后依次查询 GetOneAPI V2 和 JustOneAPI V1。取得有效列表就停止切换。历史回补和正文下载不调用付费接口。
