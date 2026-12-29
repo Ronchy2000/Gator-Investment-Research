@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492731-1",
+      "title": "股市：两种基金经理（2026.12.29）",
+      "publishedAt": "2026-12-29T16:28:38+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492731&idx=1&sn=1efab1f7e8767e9f82dc6e73d4a8ce63",
+      "markdownPath": "src/content/articles/2026-12-29-wx-dc354e7c-2247492731-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492731-1/cover.jpg",
+      "assetCount": 6
+    },
+    {
       "articleId": "wx-dc354e7c-2247492722-1",
       "title": "股市：叶公好龙（2026.12.28）",
       "publishedAt": "2026-12-28T17:07:08+08:00",
@@ -6097,5 +6106,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-29T03:06:30.859837+08:00"
+  "updatedAt": "2026-12-29T18:58:26.340880+08:00"
 }
