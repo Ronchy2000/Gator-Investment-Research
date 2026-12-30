@@ -21,6 +21,7 @@ from .apify import ApifyHistory
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEY_FILE = PROJECT_ROOT / "data" / "wechat" / "rapidapi-keys.json"
+APIFY_TOKENS_FILE = DEFAULT_KEY_FILE.with_name("apify-tokens.json")
 APIFY_TOKEN_FILE = DEFAULT_KEY_FILE.with_name("apify-token")
 GETONE_KEY_FILE = DEFAULT_KEY_FILE.with_name("getoneapi-key")
 GETONE_HISTORY_URL = "https://api.getoneapi.com/api/wechat-mp-v2/fetch_mp_article_list"
@@ -344,8 +345,29 @@ def _load_credential(name: str, path: Path) -> str:
         return ""
 
 
-def load_apify_token() -> str:
-    return _load_credential("APIFY_TOKEN", APIFY_TOKEN_FILE)
+def load_apify_tokens() -> tuple[str, ...]:
+    """Explicit environment credentials take precedence over local files."""
+    pool = os.environ.get("APIFY_TOKENS", "").strip()
+    if not pool and not os.environ.get("APIFY_TOKEN", "").strip():
+        pool = _load_credential("APIFY_TOKENS", APIFY_TOKENS_FILE)
+    if pool:
+        try:
+            values = json.loads(pool)
+        except json.JSONDecodeError:
+            values = None
+        if isinstance(values, list) and values and all(
+            isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._~-]+", value.strip())
+            for value in values
+        ):
+            tokens = tuple(dict.fromkeys(value.strip() for value in values))
+            # Actions masks the entire JSON secret, not necessarily each member.
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                for token in tokens:
+                    print(f"::add-mask::{token}")
+            return tokens
+        print("APIFY_TOKENS 应为非空的令牌字符串数组，尝试读取 APIFY_TOKEN")
+    single = _load_credential("APIFY_TOKEN", APIFY_TOKEN_FILE)
+    return (single,) if single else ()
 
 
 def load_getone_key() -> str:
@@ -978,11 +1000,12 @@ class RapidAPIClient:
         api_url: str = DEFAULT_API_URL,
         *,
         apify_token: str = "",
+        apify_tokens: tuple[str, ...] = (),
         getone_key: str = "",
         justone_token: str = "",
     ) -> None:
         self._keys = key_pool.keys
-        self._apify = ApifyHistory(apify_token)
+        self._apify = ApifyHistory(apify_tokens or apify_token)
         self._getone = _PaidSource(
             label="GetOneAPI V2",
             secret_name="GETONEAPI_KEY",

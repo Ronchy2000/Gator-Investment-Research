@@ -5,7 +5,7 @@
 ## 数据流
 
 ```text
-GitHub Secrets: RAPIDAPI_KEYS + 可选 APIFY_TOKEN、GETONEAPI_KEY、JUSTONEAPI_TOKEN
+GitHub Secrets: RAPIDAPI_KEYS + 可选 APIFY_TOKENS、GETONEAPI_KEY、JUSTONEAPI_TOKEN
       |
       v
 三套 RapidAPI → Apify 四家供应商 → 允许付费时先查 GetOneAPI V2 → 最后查 JustOneAPI V1

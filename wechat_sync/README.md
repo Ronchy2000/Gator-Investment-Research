@@ -43,7 +43,9 @@ python -m wechat_sync.rapidapi_secrets \
 
 ### Apify
 
-通过 `APIFY_TOKEN` 或本地 `data/wechat/apify-token` 启用。只对 RapidAPI 首屏失败的公众号依次查询 ToolzerHub、AgentFlow、SocialDataX、DataXAPI。每次只传一个已核实的 `gh_` ID，核对文章链接的 `__biz`、`mid`、`idx`、`sn` 和临时签名 `chksm`。签名只用于当次下载，微信原文可提供更准确的发文时间。
+通过 `APIFY_TOKENS` 或本地 `data/wechat/apify-tokens.json` 配置 JSON 字符串数组，兼容原有的 `APIFY_TOKEN` 和 `data/wechat/apify-token`。仅在启动前读取用量返回 HTTP 401 或 403 时，才依次尝试备用 Key。
+
+只对 RapidAPI 首屏失败的公众号依次查询 ToolzerHub、AgentFlow、SocialDataX、DataXAPI。每次只传一个已核实的 `gh_` ID，核对文章链接的 `__biz`、`mid`、`idx`、`sn` 和临时签名 `chksm`。签名只用于当次下载，微信原文可提供更准确的发文时间。
 
 供应商返回最近若干条，列表需覆盖至少一条本地已知记录。没有重叠、缺少可核实的归档或供应商试用受限时，继续尝试其他来源。Apify 不处理历史断点。详见[用量限制与配置](../AUTOMATION.md#apify)。
 

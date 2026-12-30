@@ -71,6 +71,7 @@ jobs:
         if: steps.credentials.outcome == 'success'
         continue-on-error: true
         env:
+          APIFY_TOKENS: ${{ secrets.APIFY_TOKENS }}
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           GETONEAPI_KEY: ${{ secrets.GETONEAPI_KEY }}
           JUSTONEAPI_TOKEN: ${{ secrets.JUSTONEAPI_TOKEN }}
@@ -91,7 +92,7 @@ jobs:
             echo "- 日常增量轮询三套微信公众号产品；未订阅的 Key × 产品组合会被自动隔离。"
             echo "- 三套 RapidAPI 均未取得有效列表时，依次尝试 Apify 的 ToolzerHub、AgentFlow、SocialDataX 和 DataXAPI。"
             echo "- Apify 不可用且本轮允许付费时，先查 GetOneAPI V2，最后查 JustOneAPI V1。"
-            [[ -n "$APIFY_TOKEN" ]] || echo "- 未配置 APIFY_TOKEN，本轮跳过 Apify。"
+            [[ -n "$APIFY_TOKENS" || -n "$APIFY_TOKEN" ]] || echo "- 未配置 APIFY_TOKENS 或 APIFY_TOKEN，本轮跳过 Apify。"
             echo "- 本轮允许付费补查的公众号为 ${WECHAT_PAID_ACCOUNT:-全部（手动运行）}。"
             [[ -n "$GETONEAPI_KEY" ]] || echo "- 未配置 GETONEAPI_KEY，本轮跳过 GetOneAPI。"
             [[ -n "$JUSTONEAPI_TOKEN" ]] || echo "- 未配置 JUSTONEAPI_TOKEN，本轮跳过 JustOneAPI。"

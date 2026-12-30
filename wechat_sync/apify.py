@@ -68,6 +68,10 @@ class ApifyError(Exception):
     """Only locally generated messages may reach Actions logs."""
 
 
+class _LimitsDenied(ApifyError):
+    """The credential cannot read account usage before a run."""
+
+
 def _number(value: Any) -> float:
     if not isinstance(value, (float, int)) or isinstance(value, bool):
         raise ApifyError("用量数据缺失")
@@ -136,8 +140,11 @@ def _articles(
 
 
 class ApifyHistory:
-    def __init__(self, token: str) -> None:
-        self._token = token
+    def __init__(self, token: str | tuple[str, ...]) -> None:
+        if isinstance(token, str):
+            token = (token,) if token else ()
+        self._tokens = token
+        self._index = 0
         self._session = requests.Session()
         self._reserved = 0.0
         self._pause = ""
@@ -152,14 +159,16 @@ class ApifyHistory:
                 "POST" if body is not None else "GET",
                 API_ROOT + path,
                 params=params, json=body,
-                headers={"Authorization": f"Bearer {self._token}"},
+                headers={"Authorization": f"Bearer {self._tokens[self._index]}"},
                 timeout=(10, 60), allow_redirects=False,
             )
         except (requests.RequestException, UnicodeError) as error:
             raise ApifyError(f"网络请求失败（{type(error).__name__}）") from None
         status = response.status_code
+        if path == "/users/me/limits" and status in {401, 403}:
+            raise _LimitsDenied(f"Key #{self._index + 1} 无法读取用量（HTTP {status}）")
         if status == 401:
-            self._pause = "Apify 认证失败，请检查 APIFY_TOKEN"
+            self._pause = f"Apify Key #{self._index + 1} 认证失败，本轮暂停"
         elif status == 429:
             self._pause = "Apify 限流，本轮暂停"
         if self._pause:
@@ -181,9 +190,21 @@ class ApifyHistory:
             raise ApifyError("平台未返回任务或用量数据")
         return result["data"]
 
+    def _limits(self) -> dict:
+        # Switch credentials only before submission. Polling and dataset reads
+        # must stay with the account that owns the run.
+        while True:
+            try:
+                return self._data("/users/me/limits")
+            except _LimitsDenied as error:
+                if self._index + 1 >= len(self._tokens):
+                    raise
+                self._index += 1
+                self.report.append(f"Apify {error}，改用 Key #{self._index + 1}")
+
     def _reserve(self, cap: float) -> None:
         try:
-            data = self._data("/users/me/limits")
+            data = self._limits()
             limit = min(MONTHLY_CAP_USD, _number(data["limits"]["maxMonthlyUsageUsd"]))
             used = _number(data["current"]["monthlyUsageUsd"])
         except (ApifyError, KeyError, TypeError, ValueError, OverflowError) as error:
@@ -215,9 +236,9 @@ class ApifyHistory:
     def fetch(
         self, name: str, ghid: str, biz: str, known_urls: frozenset[str]
     ) -> list[dict]:
-        if not self._token:
+        if not self._tokens:
             if not self.report:
-                self.report.append("Apify 未配置 APIFY_TOKEN，跳过")
+                self.report.append("Apify 未配置 APIFY_TOKENS 或 APIFY_TOKEN，跳过")
             return []
         if self._pause:
             return []

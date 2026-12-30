@@ -8,7 +8,7 @@
 - 工作流：`.github/workflows/wechat-sync.yml`。
 - 日常列表优先用 RapidAPI，JustOneAPI 直连只作最后兜底。显式历史回补固定使用 RapidAPI Official Accounts Platform V2。
 - 公众号：“获得信息差”和“像鳄鱼一样思考”。
-- 仓库必须配置 `RAPIDAPI_KEYS`（兼容 `RAPIDAPI_KEY`）。`APIFY_TOKEN`、`GETONEAPI_KEY` 和 `JUSTONEAPI_TOKEN` 分别配置，缺少哪个就跳过哪个。
+- 仓库必须配置 `RAPIDAPI_KEYS`（兼容 `RAPIDAPI_KEY`）。`APIFY_TOKENS`（兼容 `APIFY_TOKEN`）、`GETONEAPI_KEY` 和 `JUSTONEAPI_TOKEN` 分别配置，缺少哪个就跳过哪个。
 - 调度：每天配置 `23:30 UTC`、`03:17 UTC`（北京时间次日 `07:30`、当日 `11:17`），用于抵消 GitHub 调度延迟，目标实际启动窗口约为北京时间 `09:00`、`16:15–17:00`；也可手动运行。
 - 部署：Action 只提交完整文章；EdgeOne Pages 监听 `master` 并发布 `dist/`。
 
@@ -58,6 +58,8 @@ Official Accounts Platform 中几个名称相近的端点用途不同：
 
 两轮都可以使用 Apify。每次只查 RapidAPI 首屏失败的那个号，供应商依次尝试，拿到可用列表即停止。只取新文章列表，关闭阅读量、全文等附加项。原文和插图通过返回的微信链接直接下载。
 
+同步器按配置顺序使用 Key。启动任务前，若用量接口返回 HTTP 401 或 403，就换下一个 Key 读取用量，日志只标明序号。预算不足、限流或超时都不会触发换 Key。提交任务后，查询进度和读取结果始终使用提交时的 Key。
+
 | 按调用顺序排列 | 每号最多取 | 取满时估算（美元） | 单次上限（美元） |
 | --- | ---: | ---: | ---: |
 | [ToolzerHub](https://apify.com/toolzerhub/wechat-official-account-articles-scraper) | 3 篇 | 0.01205 | 0.013 |
@@ -105,15 +107,17 @@ Official Accounts Platform 中几个名称相近的端点用途不同：
 
 #### 本地与 GitHub 配置
 
-本地先读取同名环境变量，再读取项目内的单行凭据文件。文件权限为 `600`，由 Git 忽略。GitHub Actions 只向文章同步步骤提供这三项凭据。从项目根目录更新对应的 Secret 即可。
+本地先读取环境变量，再读取项目内的凭据文件。文件权限为 `600`，由 Git 忽略。GitHub Actions 只向文章同步步骤提供以下凭据。
+
+Apify 的所有 Key 按优先顺序保存为一个 JSON 字符串数组，重复项只保留第一条。更新时保留仍需使用的 Key，从项目根目录上传整个文件。旧版单 Key 配置 `APIFY_TOKEN` 和 `data/wechat/apify-token` 仍可用。
 
 ```bash
-gh secret set APIFY_TOKEN --repo Ronchy2000/Gator-Investment-Research < data/wechat/apify-token
+gh secret set APIFY_TOKENS --repo Ronchy2000/Gator-Investment-Research < data/wechat/apify-tokens.json
 gh secret set GETONEAPI_KEY --repo Ronchy2000/Gator-Investment-Research < data/wechat/getoneapi-key
 gh secret set JUSTONEAPI_TOKEN --repo Ronchy2000/Gator-Investment-Research < data/wechat/justoneapi-token
 ```
 
-删除对应 Secret 可在云端停用该平台。本地则移除相应文件并清除环境变量。不要把付费凭据放入 RapidAPI Key 池。
+删除对应 Secret 可在云端停用该平台。停用 Apify 时需同时移除 `APIFY_TOKENS` 和 `APIFY_TOKEN`。本地则移除相应文件并清除环境变量。不要把付费凭据放入 RapidAPI Key 池。
 
 ## 1. 准备 RapidAPI Key
 
@@ -284,7 +288,7 @@ jq '{
 | 列表缺少可核对的链接或归属冲突 | 账号标识失效或服务返回异常 | 检查最近的 `verifiedAccountIds` 与原文链接，保留已有归档，禁止按同名结果强制入库 |
 | RapidAPI 旧版列表 V1 的业务码 300 `API INVALID` | 调用了已弃用端点 | RapidAPI 使用 V2，官网直连使用独立的 V1 |
 | Apify 月预算不足 | 剩余额度无法覆盖本次上限 | 查看 Apify 月用量，等待重置 |
-| Apify 无法确认剩余额度 | 平台、网络或权限问题 | 核对 `APIFY_TOKEN` 及读取用户用量的权限 |
+| Apify 无法确认剩余额度 | 平台、网络或权限问题 | 按日志序号核对 `APIFY_TOKENS` 中的 Key 及读取用量的权限 |
 | Apify 空列表或试用限制 | 供应商无数据或试用受限 | 查看对应 Actor 运行记录，系统继续尝试下一家 |
 | GetOneAPI 业务码 301 | 账户余额不足 | 给 GetOneAPI 账户充值 |
 | GetOneAPI 业务码 302 | 当前 Key 额度不足 | 调整该密钥的额度或更换密钥 |
