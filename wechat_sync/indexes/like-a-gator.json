@@ -13,6 +13,15 @@
   "unavailableArticles": [],
   "articles": [
     {
+      "articleId": "wx-dc354e7c-2247492755-1",
+      "title": "股市：活到春暖花开（2026.12.31）",
+      "publishedAt": "2026-12-31T16:18:19+08:00",
+      "sourceUrl": "https://mp.weixin.qq.com/s?__biz=MzkyMjUxNDU5Nw%3D%3D&mid=2247492755&idx=1&sn=72882bde3c829878a062d35222f55b6f",
+      "markdownPath": "src/content/articles/2026-12-31-wx-dc354e7c-2247492755-1.md",
+      "cover": "/article-assets/wx-dc354e7c-2247492755-1/cover.jpg",
+      "assetCount": 10
+    },
+    {
       "articleId": "wx-dc354e7c-2247492742-1",
       "title": "股市：量变引起质变（2026.12.30）",
       "publishedAt": "2026-12-30T16:31:31+08:00",
@@ -6115,5 +6124,5 @@
       "assetCount": 3
     }
   ],
-  "updatedAt": "2026-12-30T18:45:34.542508+08:00"
+  "updatedAt": "2026-12-31T18:55:51.054288+08:00"
 }
